@@ -85,6 +85,20 @@ button.ghost { background: #fff; color: #3a8ee6; border: 1px solid #3a8ee6; bord
   #analysis-chart > .chart-box { height: 420px; }
 }
 .group-title { font-size: 13px; color: #6b7c8c; margin: 14px 0 8px; }
+.color-rows { display: flex; flex-direction: column; gap: 8px; }
+.color-row { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.color-dot { width: 14px; height: 14px; border-radius: 50%; border: 1px solid rgba(0,0,0,.15); flex: 0 0 auto; }
+.color-name { flex: 1 1 auto; }
+.color-btn { padding: 3px 10px; font-size: 12px; color: #3a6ea5; background: #fff; border: 1px solid #cfd8e3; border-radius: 6px; cursor: pointer; }
+.color-btn:hover { background: #f0f5fb; }
+.modal-mask { position: fixed; top: 0; right: 0; bottom: 0; left: 0; background: rgba(15,23,34,.35); display: flex; align-items: center; justify-content: center; z-index: 50; }
+.color-picker { background: #fff; border-radius: 12px; padding: 18px 20px; width: 300px; box-shadow: 0 12px 32px rgba(0,0,0,.22); }
+.color-picker h3 { margin: 0 0 14px; font-size: 15px; }
+.swatches { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; }
+.swatch { width: 34px; height: 34px; padding: 0; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 0 0 1px #d5dde6; cursor: pointer; }
+.swatch:hover { transform: scale(1.08); }
+.swatch.active { box-shadow: 0 0 0 2px #23303b; }
+.color-picker .close { margin-top: 16px; width: 100%; }
 .checkitem { display: flex; align-items: center; gap: 8px; padding: 7px 0; border-bottom: 1px solid #eef2f6; }
 .checkitem.done { color: #1a9850; }
 .conflicts { margin: 10px 0; }

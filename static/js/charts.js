@@ -145,8 +145,8 @@
     return { value: [p.x, p.y], date: p.date, missing: !!missing, fit: !!fit };
   }
 
-  function lineSeries(def, yAxisIndex, showFit) {
-    var color = COLORS[def.key] || "#666";
+  function lineSeries(def, yAxisIndex, showFit, colors) {
+    var color = (colors && colors[def.key]) || COLORS[def.key] || "#666";
     var out = [];
 
     if (def.__all) {
@@ -359,7 +359,7 @@
     };
   }
 
-  function buildOption(seriesDefs, yAxes, days, showFit) {
+  function buildOption(seriesDefs, yAxes, days, showFit, colors) {
     var dmap = daysMap(days);
     var hasRight = !!(yAxes && yAxes.right);
     var yAxis = [{
@@ -381,7 +381,7 @@
     var series = [];
     (seriesDefs || []).forEach(function (def) {
       var idx = (def.axis === "right" && hasRight) ? 1 : 0;
-      series = series.concat(lineSeries(def, idx, showFit));
+      series = series.concat(lineSeries(def, idx, showFit, colors));
     });
     var ref = refSeries(seriesDefs);
     if (ref && series.length) { series.push(ref); }
@@ -450,19 +450,19 @@
     });
   }
 
-  function renderSingle(container, result, showFit, onPointClick) {
+  function renderSingle(container, result, showFit, onPointClick, colors) {
     container.innerHTML = "";
     var box = document.createElement("div");
     box.className = "chart-box";
     container.appendChild(box);
     var chart = makeChart(box);
-    var option = buildOption(result.series, result.yAxes, result.days, showFit);
+    var option = buildOption(result.series, result.yAxes, result.days, showFit, colors);
     chart.setOption(option, true);
     bindClick(chart, result, onPointClick);
     return chart;
   }
 
-  function renderCross(container, result, showFit, onPointClick) {
+  function renderCross(container, result, showFit, onPointClick, colors) {
     container.innerHTML = "";
     var grid = document.createElement("div");
     grid.className = "charts";
@@ -478,7 +478,8 @@
       wrap.appendChild(box);
       grid.appendChild(wrap);
       var chart = makeChart(box);
-      chart.setOption(buildOption(sub.series, sub.yAxes, result.days, showFit), true);
+      chart.setOption(buildOption(sub.series, sub.yAxes, sub.days || result.days,
+                                  showFit, colors), true);
       bindClick(chart, result, onPointClick);
     });
   }
@@ -503,21 +504,27 @@
         attachMarks(s.series, s.reference_lines, showRef);
         all = all.concat(s.series);
       });
-      var crossReady = showFit ? applyFits(all, degree, result.days) : Promise.resolve();
+      // Fit each subplot on its own axis window so the polynomial is never
+      // evaluated outside the days that subplot actually covers.
+      var crossReady = showFit
+        ? Promise.all(result.subplots.map(function (sub) {
+            return applyFits(sub.series, degree, sub.days || result.days);
+          }))
+        : Promise.resolve();
       return crossReady.then(function () {
-        renderCross(container, result, showFit, opts.onPointClick);
+        renderCross(container, result, showFit, opts.onPointClick, opts.colors);
       });
     }
     if (result.mode === "aggregate") {
       return prepareAggregate(result, degree).then(function () {
         attachMarks(result.series, result.reference_lines, showRef);
-        renderSingle(container, result, showFit, opts.onPointClick);
+        renderSingle(container, result, showFit, opts.onPointClick, opts.colors);
       });
     }
     attachMarks(result.series, result.reference_lines, showRef);
     var flatReady = showFit ? applyFits(result.series || [], degree, result.days) : Promise.resolve();
     return flatReady.then(function () {
-      renderSingle(container, result, showFit, opts.onPointClick);
+      renderSingle(container, result, showFit, opts.onPointClick, opts.colors);
     });
   }
 

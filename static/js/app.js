@@ -18,6 +18,27 @@
     { id: "max", label: "最大值" },
     { id: "none", label: "平铺" }
   ];
+  var COLOR_METRICS = [
+    { key: "sys", label: "高压" },
+    { key: "dia", label: "低压" },
+    { key: "hr", label: "心率" }
+  ];
+  // Major, clearly distinguishable hues; the current default of each metric is
+  // included so the picker always shows a selected swatch.
+  var PALETTE = [
+    { c: "#d64541", n: "红" },
+    { c: "#e67e22", n: "橙" },
+    { c: "#f1c40f", n: "黄" },
+    { c: "#27ae60", n: "绿" },
+    { c: "#16a085", n: "青" },
+    { c: "#2e86de", n: "蓝" },
+    { c: "#5f27cd", n: "紫" },
+    { c: "#e84393", n: "粉" },
+    { c: "#8e6e53", n: "棕" },
+    { c: "#7f8c8d", n: "灰" },
+    { c: "#2c3e50", n: "墨蓝" },
+    { c: "#b33771", n: "玫红" }
+  ];
 
   function apiGet(url) {
     return fetch(url).then(function (r) { return r.json().then(function (j) { return { ok: r.ok, data: j }; }); });
@@ -241,6 +262,11 @@
     fit: false,
     degree: 2,
     refLines: true,
+    colors: {
+      sys: BPCharts.COLORS.sys,
+      dia: BPCharts.COLORS.dia,
+      hr: BPCharts.COLORS.hr
+    },
     result: null
   };
   var analysisSeq = 0;
@@ -290,6 +316,16 @@
       '<input type="checkbox" class="round" id="f-ref" ' +
       (analysisState.refLines ? "checked" : "") + '> 显示参考线</label>' +
       '</div>' +
+      '<div class="group-title">颜色</div><div class="color-rows">' +
+      COLOR_METRICS.map(function (m) {
+        return "<div class='color-row'>" +
+          "<span class='color-dot' data-dot='" + m.key + "' style='background:" +
+          analysisState.colors[m.key] + "'></span>" +
+          "<span class='color-name'>" + m.label + "</span>" +
+          "<button type='button' class='color-btn' data-metric='" + m.key +
+          "'>设置颜色</button></div>";
+      }).join("") +
+      '</div>' +
       '<label class="field" style="margin-top:12px">拟合阶数' +
       '<input id="f-degree" type="number" min="0" max="6" value="' +
       analysisState.degree + '" style="width:70px"></label>' +
@@ -314,8 +350,56 @@
       analysisState.degree = parseDegree(this.value);
       rerender();
     });
+    el.querySelectorAll(".color-btn").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        openColorPicker(el, btn.dataset.metric);
+      });
+    });
 
     runAnalysis(el);
+  }
+
+  function metricLabel(key) {
+    for (var i = 0; i < COLOR_METRICS.length; i++) {
+      if (COLOR_METRICS[i].key === key) { return COLOR_METRICS[i].label; }
+    }
+    return key;
+  }
+
+  function openColorPicker(el, metric) {
+    var current = analysisState.colors[metric];
+    var mask = document.createElement("div");
+    mask.className = "modal-mask";
+    mask.innerHTML =
+      "<div class='color-picker' role='dialog' aria-label='选择颜色'>" +
+      "<h3>设置颜色：" + metricLabel(metric) + "</h3>" +
+      "<div class='swatches'>" +
+      PALETTE.map(function (p) {
+        return "<button type='button' class='swatch" +
+          (p.c === current ? " active" : "") + "' data-color='" + p.c +
+          "' title='" + p.n + "' style='background:" + p.c + "'></button>";
+      }).join("") +
+      "</div><button type='button' class='ghost close'>取消</button></div>";
+    document.body.appendChild(mask);
+
+    function close() {
+      if (mask.parentNode) { document.body.removeChild(mask); }
+    }
+
+    mask.addEventListener("click", function (ev) {
+      if (ev.target === mask) { close(); return; }
+      var t = ev.target;
+      if (!t || !t.classList) { return; }
+      if (t.classList.contains("swatch")) {
+        analysisState.colors[metric] = t.dataset.color;
+        var dot = el.querySelector(".color-dot[data-dot='" + metric + "']");
+        if (dot) { dot.style.background = t.dataset.color; }
+        close();
+        rerender();
+      } else if (t.classList.contains("close")) {
+        close();
+      }
+    });
   }
 
   function collect(sel, cls) {
@@ -392,6 +476,7 @@
       fit: analysisState.fit,
       degree: analysisState.degree,
       refLines: analysisState.refLines,
+      colors: analysisState.colors,
       onPointClick: function (date) { showDrill(date); }
     });
   }

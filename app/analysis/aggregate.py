@@ -302,6 +302,16 @@ def build_cross(sessions_map, days, day0, periods, sources, aggs, config):
                     _mark_gaps(s["points"])
                 title = "%s + %s + %s" % (
                     PERIOD_LABELS[period], SOURCE_LABELS[source], AGG_LABELS[agg])
+                # Each subplot is its own chart, so give it its own axis window:
+                # a series that ends earlier must not be stretched (and its fit
+                # extrapolated) across the union window of every subplot.
+                xs = [p["x"] for s in series for p in s["points"]]
+                if xs:
+                    lo, hi = min(xs), max(xs)
+                    subplot_days = [d for d in days
+                                    if lo <= (d - day0).days <= hi]
+                else:
+                    subplot_days = days
                 subplots.append({
                     "period": period,
                     "source": source,
@@ -310,6 +320,7 @@ def build_cross(sessions_map, days, day0, periods, sources, aggs, config):
                     "series": series,
                     "yAxes": y_axes,
                     "reference_lines": ref,
+                    "days": _days_payload(subplot_days, day0),
                 })
     return {
         "mode": "cross",
