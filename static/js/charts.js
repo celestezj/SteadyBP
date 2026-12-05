@@ -141,7 +141,9 @@
       dailyRuns(def.__all).forEach(function (run) {
         var dashed = !run.solid;
         out.push({
-          name: dashed ? def.name + MISSING_FIT : def.name,
+          // Same name as the solid runs so the legend toggle hides every series
+          // of this metric at once; the fit overlay keeps its own name and stays.
+          name: def.name,
           type: "line",
           yAxisIndex: yAxisIndex,
           symbol: dashed ? "emptyCircle" : "circle",
@@ -182,7 +184,7 @@
         var a = runs[i][runs[i].length - 1];
         var b = runs[i + 1][0];
         out.push({
-          name: def.name + "（缺失）",
+          name: def.name,
           type: "line",
           yAxisIndex: yAxisIndex,
           symbol: "none",
