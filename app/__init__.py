@@ -43,6 +43,19 @@ def create_app(log_path=None, config_path=None):
     registry.register_blueprints(app)
     app.extensions["registry"] = registry
 
+    @app.context_processor
+    def _asset_version():
+        # Cache-busting: a changed static file gets a new URL, so stale browser
+        # copies can never mask a deploy. Evaluated on every render (cheap stat).
+        latest = 0
+        for base, _dirs, files in os.walk(app.static_folder):
+            for name in files:
+                try:
+                    latest = max(latest, int(os.path.getmtime(os.path.join(base, name))))
+                except OSError:
+                    pass
+        return {"asset_version": latest}
+
     @app.route("/")
     def index():
         return render_template("index.html")

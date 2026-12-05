@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>SteadyBP</title>
-  <link rel="stylesheet" href="/static/css/app.css">
+  <link rel="stylesheet" href="/static/css/app.css?v={{ asset_version }}">
 </head>
 <body>
   <header class="topbar">
@@ -13,8 +13,8 @@
   </header>
   <main id="views" class="views"></main>
   <div id="toast" class="toast" hidden></div>
-  <script src="/static/vendor/echarts.min.js"></script>
-  <script src="/static/js/charts.js"></script>
-  <script src="/static/js/app.js"></script>
+  <script src="/static/vendor/echarts.min.js?v={{ asset_version }}"></script>
+  <script src="/static/js/charts.js?v={{ asset_version }}"></script>
+  <script src="/static/js/app.js?v={{ asset_version }}"></script>
 </body>
 </html>

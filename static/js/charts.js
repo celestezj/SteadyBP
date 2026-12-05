@@ -223,15 +223,63 @@
       }
     }
 
-    if (def.__markLines && out.length) {
-      out[0].markLine = {
-        silent: true,
-        symbol: "none",
-        lineStyle: { type: "dashed", color: "#b0b8c1" },
-        data: def.__markLines.map(function (y) { return { yAxis: y }; })
-      };
-    }
     return out;
+  }
+
+  // Reference lines live on their own series so legend toggles never hide them.
+  // Lower value = healthy boundary (green), higher = danger threshold (red);
+  // the band between them is the buffer zone.
+  function refSeries(seriesDefs) {
+    var pairs = [];
+    var seen = {};
+    (seriesDefs || []).forEach(function (def) {
+      if (!def.__markLines || !def.__markLines.length) { return; }
+      var vals = def.__markLines.slice().sort(function (a, b) { return a - b; });
+      var key = vals.join(",");
+      if (seen[key]) { return; }
+      seen[key] = true;
+      pairs.push(vals);
+    });
+    if (!pairs.length) { return null; }
+
+    var lines = [];
+    var bands = [];
+    pairs.forEach(function (vals) {
+      vals.forEach(function (y, i) {
+        var danger = i === vals.length - 1;
+        var color = danger ? "#c0392b" : "#27ae60";
+        lines.push({
+          yAxis: y,
+          lineStyle: { color: color, type: "dashed", width: danger ? 1.6 : 1.2 },
+          label: {
+            show: true,
+            position: "insideEndTop",
+            formatter: (danger ? "危险 " : "健康 ") + y,
+            color: color,
+            fontSize: 10,
+            backgroundColor: "rgba(255,255,255,0.85)",
+            padding: [1, 2]
+          }
+        });
+      });
+      if (vals.length >= 2) {
+        bands.push([{ yAxis: vals[0] }, { yAxis: vals[vals.length - 1] }]);
+      }
+    });
+    return {
+      name: "参考线",
+      type: "line",
+      yAxisIndex: 0,
+      silent: true,
+      symbol: "none",
+      data: [],
+      markLine: { silent: true, symbol: "none", data: lines },
+      markArea: {
+        silent: true,
+        itemStyle: { color: "rgba(243,156,18,0.10)", borderWidth: 0 },
+        data: bands
+      }
+    };
   }
 
   function fmtValue(v) {
@@ -310,6 +358,8 @@
       var idx = (def.axis === "right" && hasRight) ? 1 : 0;
       series = series.concat(lineSeries(def, idx, showFit));
     });
+    var ref = refSeries(seriesDefs);
+    if (ref && series.length) { series.push(ref); }
     var maxX = (days && days.length) ? days[days.length - 1].x : 1;
     return {
       tooltip: { trigger: "axis", formatter: tooltipFormatter(dmap) },
@@ -381,9 +431,10 @@
     });
   }
 
-  function attachMarks(seriesDefs, ref) {
-    if (!ref) { return; }
+  function attachMarks(seriesDefs, ref, enabled) {
     seriesDefs.forEach(function (def) {
+      def.__markLines = null;
+      if (!ref || !enabled) { return; }
       if (def.key === "sys") { def.__markLines = ref.sys; }
       if (def.key === "dia") { def.__markLines = ref.dia; }
     });
@@ -393,10 +444,11 @@
     opts = opts || {};
     var degree = (typeof opts.degree === "number") ? opts.degree : 2;
     var showFit = !!opts.fit && degree >= 1;
+    var showRef = opts.refLines !== false;
     if (result.mode === "cross") {
       var all = [];
       result.subplots.forEach(function (s) {
-        attachMarks(s.series, s.reference_lines);
+        attachMarks(s.series, s.reference_lines, showRef);
         all = all.concat(s.series);
       });
       var crossReady = showFit ? applyFits(all, degree) : Promise.resolve();
@@ -406,11 +458,11 @@
     }
     if (result.mode === "aggregate") {
       return prepareAggregate(result, degree).then(function () {
-        attachMarks(result.series, result.reference_lines);
+        attachMarks(result.series, result.reference_lines, showRef);
         renderSingle(container, result, showFit, opts.onPointClick);
       });
     }
-    attachMarks(result.series, result.reference_lines);
+    attachMarks(result.series, result.reference_lines, showRef);
     var flatReady = showFit ? applyFits(result.series || [], degree) : Promise.resolve();
     return flatReady.then(function () {
       renderSingle(container, result, showFit, opts.onPointClick);

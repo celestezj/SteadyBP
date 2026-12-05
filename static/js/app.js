@@ -240,6 +240,7 @@
     cross: false,
     fit: false,
     degree: 2,
+    refLines: true,
     result: null
   };
   var analysisSeq = 0;
@@ -270,7 +271,7 @@
   function renderAnalysis(el) {
     el.innerHTML =
       '<div class="analysis-layout">' +
-      '<aside class="card analysis-filters"><h2>筛选</h2>' +
+      '<aside class="card analysis-filters"><h2>参数</h2>' +
       '<div class="group-title">时段</div><div class="chips" id="f-periods">' +
       chips(PERIODS, analysisState.periods, "c-period") + '</div>' +
       '<div class="group-title">数据源</div><div class="chips" id="f-sources">' +
@@ -284,6 +285,11 @@
       '<input type="checkbox" class="round" id="f-fit" ' +
       (analysisState.fit ? "checked" : "") + '> 拟合曲线</label>' +
       '</div>' +
+      '<div class="group-title">参考线</div><div class="chips">' +
+      '<label class="chip" title="绿线：健康边界 130/80；红线：危险阈值 140/90；黄色带：130~140 / 80~90 缓冲区">' +
+      '<input type="checkbox" class="round" id="f-ref" ' +
+      (analysisState.refLines ? "checked" : "") + '> 显示参考线</label>' +
+      '</div>' +
       '<label class="field" style="margin-top:12px">拟合阶数' +
       '<input id="f-degree" type="number" min="0" max="6" value="' +
       analysisState.degree + '" style="width:70px"></label>' +
@@ -294,7 +300,15 @@
       '</div></div>';
 
     el.querySelectorAll("input[type=checkbox], input[type=radio]").forEach(function (cb) {
-      cb.addEventListener("change", function () { collectAnalysis(el); });
+      cb.addEventListener("change", function () {
+        // Reference lines are a display overlay; no need to refetch the data.
+        if (cb.id === "f-ref") {
+          analysisState.refLines = cb.checked;
+          rerender();
+          return;
+        }
+        collectAnalysis(el);
+      });
     });
     el.querySelector("#f-degree").addEventListener("change", function () {
       analysisState.degree = parseDegree(this.value);
@@ -320,6 +334,7 @@
     analysisState.cross = el.querySelector("#f-cross").checked;
     analysisState.fit = el.querySelector("#f-fit").checked;
     analysisState.degree = parseDegree(el.querySelector("#f-degree").value);
+    analysisState.refLines = el.querySelector("#f-ref").checked;
     runAnalysis(el);
   }
 
@@ -356,6 +371,7 @@
     BPCharts.render(el.querySelector("#analysis-chart"), analysisState.result, {
       fit: analysisState.fit,
       degree: analysisState.degree,
+      refLines: analysisState.refLines,
       onPointClick: function (date) { showDrill(date); }
     });
   }
