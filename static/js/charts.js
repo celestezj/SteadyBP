@@ -360,6 +360,33 @@
     });
     var ref = refSeries(seriesDefs);
     if (ref && series.length) { series.push(ref); }
+
+    // Hiding a series must not shrink the left axis: the reference lines would
+    // fall outside the plot and look as if they vanished with the legend item.
+    // Fix the extent from every left-axis series (visible or not) plus refs.
+    var lo = Infinity;
+    var hi = -Infinity;
+    (seriesDefs || []).forEach(function (def) {
+      if (def.axis === "right" && hasRight) { return; }
+      [def.points, def.__all, def.__fit, def.__fitAll].forEach(function (arr) {
+        (arr || []).forEach(function (p) {
+          var y = (typeof p === "number") ? p : (p && p.y);
+          if (typeof y === "number" && isFinite(y)) {
+            if (y < lo) { lo = y; }
+            if (y > hi) { hi = y; }
+          }
+        });
+      });
+      (def.__markLines || []).forEach(function (y) {
+        if (y < lo) { lo = y; }
+        if (y > hi) { hi = y; }
+      });
+    });
+    if (isFinite(lo) && isFinite(hi)) {
+      var pad = Math.max(2, (hi - lo) * 0.05);
+      yAxis[0].min = Math.floor(lo - pad);
+      yAxis[0].max = Math.ceil(hi + pad);
+    }
     var maxX = (days && days.length) ? days[days.length - 1].x : 1;
     return {
       tooltip: { trigger: "axis", formatter: tooltipFormatter(dmap) },
