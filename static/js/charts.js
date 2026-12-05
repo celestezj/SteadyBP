@@ -504,6 +504,9 @@
     result.subplots.forEach(function (sub) {
       var wrap = document.createElement("div");
       wrap.className = "subplot";
+      // Hover hint for the double-click zoom; the native tooltip keeps it
+      // unobtrusive and needs no extra overlay element.
+      wrap.title = "双击大图预览";
       var title = document.createElement("h3");
       title.textContent = sub.title;
       wrap.appendChild(title);

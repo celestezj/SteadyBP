@@ -1,16 +1,30 @@
 """Event construction and validation for the raw event log.
 
-Three event types are defined: ``reading`` (single blood-pressure
-measurement), ``habit`` (a day's check-in completion set) and ``body``
-(weight / waist). Only raw facts are stored; no derived values.
+Four event types are defined: ``reading`` (single blood-pressure measurement),
+``habit`` (a day's check-in completion set), ``body`` (weight / waist) and
+``retract`` (tombstone naming the ``id`` of an event to hide). Only raw facts
+are stored; no derived values.
 """
 
+import math
 import uuid
 from datetime import datetime
 
 CURRENT_SCHEMA = 1
 
-EVENT_TYPES = ("reading", "habit", "body")
+EVENT_TYPES = ("reading", "habit", "body", "retract")
+
+# Plausibility bounds (inclusive). Shared wording with the frontend so a
+# rejected value always reports the same range.
+READING_LIMITS = {
+    "sys": ("高压", 50, 300, "mmHg"),
+    "dia": ("低压", 30, 200, "mmHg"),
+    "hr": ("心率", 30, 250, "bpm"),
+}
+BODY_LIMITS = {
+    "weight": ("体重", 20, 300, "kg"),
+    "waist": ("腰围", 30, 250, "cm"),
+}
 
 
 def _now_ts():
@@ -58,15 +72,45 @@ def _as_int(value, name):
         raise ValueError("%s must be an integer" % name)
 
 
+def _range_error(label, low, high, unit):
+    return ValueError("%s数值不合法，合法范围 %s-%s%s" % (
+        label, ("%g" % low), ("%g" % high), (" " + unit) if unit else ""))
+
+
+def _checked_int(value, limits):
+    label, low, high, unit = limits
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        raise _range_error(label, low, high, unit)
+    # int() would truncate a float like 120.5; reject it instead.
+    if isinstance(value, float) and value != n:
+        raise _range_error(label, low, high, unit)
+    if n < low or n > high:
+        raise _range_error(label, low, high, unit)
+    return n
+
+
+def _checked_float(value, limits):
+    label, low, high, unit = limits
+    try:
+        n = float(value)
+    except (TypeError, ValueError):
+        raise _range_error(label, low, high, unit)
+    if not math.isfinite(n) or n < low or n > high:
+        raise _range_error(label, low, high, unit)
+    return n
+
+
 def make_reading(arm, sys, dia, hr=None, ts=None, event_id=None):
     if arm not in ("L", "R"):
         raise ValueError("arm must be 'L' or 'R'")
     ev = _base_event("reading", ts, event_id)
     ev["arm"] = arm
-    ev["sys"] = _as_int(sys, "sys")
-    ev["dia"] = _as_int(dia, "dia")
+    ev["sys"] = _checked_int(sys, READING_LIMITS["sys"])
+    ev["dia"] = _checked_int(dia, READING_LIMITS["dia"])
     if hr is not None:
-        ev["hr"] = _as_int(hr, "hr")
+        ev["hr"] = _checked_int(hr, READING_LIMITS["hr"])
     return ev
 
 
@@ -80,12 +124,21 @@ def make_habit(done, ts=None, event_id=None):
 
 def make_body(weight=None, waist=None, ts=None, event_id=None):
     if weight is None and waist is None:
-        raise ValueError("body requires weight or waist")
+        raise ValueError("体重、腰围至少填写一项")
     ev = _base_event("body", ts, event_id)
     if weight is not None:
-        ev["weight"] = float(weight)
+        ev["weight"] = _checked_float(weight, BODY_LIMITS["weight"])
     if waist is not None:
-        ev["waist"] = float(waist)
+        ev["waist"] = _checked_float(waist, BODY_LIMITS["waist"])
+    return ev
+
+
+def make_retract(target, ts=None, event_id=None):
+    """Tombstone for ``target``: readers hide that event, the log stays append-only."""
+    if not isinstance(target, str) or not target:
+        raise ValueError("retract target must be a non-empty string")
+    ev = _base_event("retract", ts, event_id)
+    ev["target"] = target
     return ev
 
 
@@ -123,4 +176,7 @@ def validate_event(ev):
     elif etype == "body":
         if ev.get("weight") is None and ev.get("waist") is None:
             raise ValueError("body requires weight or waist")
+    elif etype == "retract":
+        if not isinstance(ev.get("target"), str) or not ev["target"]:
+            raise ValueError("retract.target must be a non-empty string")
     # unknown types: base envelope validation is enough (forward compatible).

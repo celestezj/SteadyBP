@@ -40,6 +40,32 @@
     { c: "#b33771", n: "玫红" }
   ];
 
+  // Plausibility bounds mirrored by the server (app/core/events.py). Error
+  // messages name both the field and the accepted range.
+  var NUM_LIMITS = {
+    sys: { label: "高压", min: 50, max: 300, unit: "mmHg", integer: true },
+    dia: { label: "低压", min: 30, max: 200, unit: "mmHg", integer: true },
+    hr: { label: "心率", min: 30, max: 250, unit: "bpm", integer: true },
+    weight: { label: "体重", min: 20, max: 300, unit: "kg" },
+    waist: { label: "腰围", min: 30, max: 250, unit: "cm" }
+  };
+
+  function readNumber(input, rule, required) {
+    var raw = String(input.value || "").trim();
+    if (!raw) {
+      return required ? { error: rule.label + "不能为空" } : { value: null };
+    }
+    var n = Number(raw);
+    if (!isFinite(n) || (rule.integer && n !== Math.floor(n)) ||
+        n < rule.min || n > rule.max) {
+      return {
+        error: rule.label + "数值不合法，合法范围 " + rule.min + "-" + rule.max +
+          " " + rule.unit
+      };
+    }
+    return { value: n };
+  }
+
   function apiGet(url) {
     return fetch(url).then(function (r) { return r.json().then(function (j) { return { ok: r.ok, data: j }; }); });
   }
@@ -49,6 +75,10 @@
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body || {})
     }).then(function (r) { return r.json().then(function (j) { return { ok: r.ok, data: j }; }); });
+  }
+  function apiDelete(url) {
+    return fetch(url, { method: "DELETE" })
+      .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, data: j }; }); });
   }
   function toast(msg, isErr) {
     var t = document.getElementById("toast");
@@ -130,7 +160,7 @@
       '<label class="field">低压<input id="rd-dia" type="number" placeholder="94"></label>' +
       '<label class="field">心率(可选)<input id="rd-hr" type="number" placeholder="76"></label>' +
       '<label class="field">时间<input id="rd-ts" type="datetime-local"></label>' +
-      '<button class="primary" id="rd-save">保存读数</button>' +
+      '<button class="primary" id="rd-save">保存</button>' +
       '</div></div>' +
       '<div class="card"><h2>记录体重 / 腰围</h2>' +
       '<div class="row">' +
@@ -142,13 +172,18 @@
       '<div class="card"><h2>最近记录</h2><div id="recent" class="muted">加载中…</div></div>';
 
     el.querySelector("#rd-save").addEventListener("click", function () {
+      var sys = readNumber(el.querySelector("#rd-sys"), NUM_LIMITS.sys, true);
+      if (sys.error) { toast(sys.error, true); return; }
+      var dia = readNumber(el.querySelector("#rd-dia"), NUM_LIMITS.dia, true);
+      if (dia.error) { toast(dia.error, true); return; }
+      var hr = readNumber(el.querySelector("#rd-hr"), NUM_LIMITS.hr, false);
+      if (hr.error) { toast(hr.error, true); return; }
       var body = {
         arm: el.querySelector("#rd-arm").value,
-        sys: el.querySelector("#rd-sys").value,
-        dia: el.querySelector("#rd-dia").value
+        sys: sys.value,
+        dia: dia.value
       };
-      var hr = el.querySelector("#rd-hr").value;
-      if (hr) { body.hr = hr; }
+      if (hr.value !== null) { body.hr = hr.value; }
       var ts = el.querySelector("#rd-ts").value;
       if (ts) { body.ts = ts; }
       apiPost("/api/readings", body).then(function (res) {
@@ -159,16 +194,35 @@
     });
 
     el.querySelector("#bd-save").addEventListener("click", function () {
+      var weight = readNumber(el.querySelector("#bd-weight"), NUM_LIMITS.weight, false);
+      if (weight.error) { toast(weight.error, true); return; }
+      var waist = readNumber(el.querySelector("#bd-waist"), NUM_LIMITS.waist, false);
+      if (waist.error) { toast(waist.error, true); return; }
+      if (weight.value === null && waist.value === null) {
+        toast("体重、腰围至少填写一项", true);
+        return;
+      }
       var body = {};
-      var w = el.querySelector("#bd-weight").value;
-      var waist = el.querySelector("#bd-waist").value;
-      if (w) { body.weight = w; }
-      if (waist) { body.waist = waist; }
+      if (weight.value !== null) { body.weight = weight.value; }
+      if (waist.value !== null) { body.waist = waist.value; }
       var ts = el.querySelector("#bd-ts").value;
       if (ts) { body.ts = ts; }
       apiPost("/api/body", body).then(function (res) {
         if (!res.ok) { toast(res.data.error || "保存失败", true); return; }
         toast("已保存");
+        loadRecent(el);
+      });
+    });
+
+    // Deletions are append-only tombstones on the server; the row disappears on
+    // the next read, and analysis/check-in stop counting the record too.
+    el.querySelector("#recent").addEventListener("click", function (ev) {
+      var btn = ev.target.closest ? ev.target.closest(".del-btn") : null;
+      if (!btn) { return; }
+      if (!window.confirm("确定删除这条记录？")) { return; }
+      apiDelete("/api/log/" + encodeURIComponent(btn.dataset.id)).then(function (res) {
+        if (!res.ok) { toast(res.data.error || "删除失败", true); return; }
+        toast("已删除");
         loadRecent(el);
       });
     });
@@ -183,13 +237,18 @@
       }).slice(-15).reverse();
       if (!events.length) { el.querySelector("#recent").textContent = "暂无记录"; return; }
       var rows = events.map(function (e) {
+        var text;
         if (e.type === "reading") {
-          return "<div class='checkitem'>" + escapeHtml(e.ts) + " · " +
+          text = escapeHtml(e.ts) + " · " +
             (e.arm === "L" ? "左臂" : "右臂") + " · " + e.sys + "/" + e.dia +
-            (e.hr ? " · 心率 " + e.hr : "") + "</div>";
+            (e.hr ? " · 心率 " + e.hr : "");
+        } else {
+          text = escapeHtml(e.ts) + " · 体重 " +
+            (e.weight || "-") + " · 腰围 " + (e.waist || "-");
         }
-        return "<div class='checkitem'>" + escapeHtml(e.ts) + " · 体重 " +
-          (e.weight || "-") + " · 腰围 " + (e.waist || "-") + "</div>";
+        return "<div class='checkitem recent-item'><span>" + text +
+          "</span><button type='button' class='del-btn' data-id='" +
+          escapeHtml(e.id) + "'>删除</button></div>";
       }).join("");
       el.querySelector("#recent").innerHTML = rows;
     });

@@ -104,3 +104,61 @@ def test_merge_by_id_conflict_and_union():
     assert conflicts[0]["id"] == "dup"
     ids = [e["id"] for e in merged]
     assert "dup" in ids and "r1" in ids
+
+
+def test_retract_hides_target_but_log_stays_append_only(tmpdir):
+    path = str(tmpdir.join("log.jsonl"))
+    a = events.make_reading("L", 120, 80)
+    b = events.make_reading("R", 125, 82)
+    logstore.append_event(path, a)
+    logstore.append_event(path, b)
+    logstore.append_event(path, events.make_retract(a["id"]))
+
+    result = logstore.read_log(path)
+    assert [e["id"] for e in result.events] == [b["id"]]
+    raw = logstore.read_raw(path)
+    assert [e["id"] for e in raw] == [a["id"], b["id"], raw[2]["id"]]
+    assert raw[2]["type"] == "retract"
+
+
+def test_reading_range_validation():
+    assert events.make_reading("L", 50, 30, hr=30)["sys"] == 50
+    assert events.make_reading("L", 300, 200, hr=250)["dia"] == 200
+    with pytest.raises(ValueError) as exc:
+        events.make_reading("L", 10, 80)
+    assert "高压数值不合法" in str(exc.value) and "50-300" in str(exc.value)
+    with pytest.raises(ValueError) as exc:
+        events.make_reading("L", 120, 999)
+    assert "低压数值不合法" in str(exc.value) and "30-200" in str(exc.value)
+    with pytest.raises(ValueError) as exc:
+        events.make_reading("L", 120, 80, hr=251)
+    assert "心率数值不合法" in str(exc.value) and "30-250" in str(exc.value)
+    with pytest.raises(ValueError):
+        events.make_reading("L", 120.5, 80)
+    with pytest.raises(ValueError):
+        events.make_reading("L", None, 80)
+
+
+def test_body_range_validation():
+    assert events.make_body(weight=76.5)["weight"] == 76.5
+    assert events.make_body(waist=88)["waist"] == 88
+    with pytest.raises(ValueError) as exc:
+        events.make_body(weight=10)
+    assert "体重数值不合法" in str(exc.value) and "20-300 kg" in str(exc.value)
+    with pytest.raises(ValueError) as exc:
+        events.make_body(waist=500)
+    assert "腰围数值不合法" in str(exc.value) and "30-250 cm" in str(exc.value)
+    with pytest.raises(ValueError) as exc:
+        events.make_body()
+    assert "至少填写一项" in str(exc.value)
+
+
+def test_retract_requires_target(tmpdir):
+    with pytest.raises(ValueError):
+        events.make_retract("")
+    with pytest.raises(ValueError):
+        events.make_retract(None)
+
+    ev = {"schema": 1, "id": "t1", "ts": "2026-01-01T00:00:00", "type": "retract"}
+    with pytest.raises(ValueError):
+        events.validate_event(ev)

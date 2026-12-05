@@ -45,6 +45,68 @@ def test_api_flow(tmpdir):
     assert status["streak"] == 0
 
 
+def test_delete_appends_tombstone(tmpdir):
+    log_path = str(tmpdir.join("bp-log.jsonl"))
+    app = create_app(log_path=log_path)
+    client = app.test_client()
+
+    read_id = _post(client, "/api/readings",
+                    {"arm": "L", "sys": 131, "dia": 94,
+                     "ts": "2026-03-05T07:00:00"}).get_json()["event"]["id"]
+    body_id = _post(client, "/api/body",
+                    {"weight": 76.5, "ts": "2026-03-05T08:00:00"}).get_json()["event"]["id"]
+
+    resp = client.delete("/api/log/" + read_id)
+    assert resp.status_code == 201
+    tomb = resp.get_json()["event"]
+    assert tomb["type"] == "retract" and tomb["target"] == read_id
+
+    left = client.get("/api/log").get_json()["events"]
+    assert [e["id"] for e in left] == [body_id]
+
+    # the file itself only grows: two originals plus the tombstone
+    with open(log_path, encoding="utf-8") as fh:
+        assert len([ln for ln in fh.read().splitlines() if ln.strip()]) == 3
+
+    # deleted reading is gone from analysis too
+    resp = _post(client, "/api/analysis",
+                 {"periods": ["early"], "sources": ["L"], "aggregations": ["mean"]})
+    assert all(not s["points"] for s in resp.get_json()["series"])
+
+
+def test_delete_unknown_or_forbidden(tmpdir):
+    app = create_app(log_path=str(tmpdir.join("bp-log.jsonl")))
+    client = app.test_client()
+    assert client.delete("/api/log/missing").status_code == 404
+
+    from app.core.events import make_habit
+    habit = make_habit(["aerobic30"], ts="2026-03-05T22:00:00")
+    app.extensions["store"].append(habit)
+    assert client.delete("/api/log/" + habit["id"]).status_code == 400
+
+
+def test_api_rejects_invalid_values(tmpdir):
+    app = create_app(log_path=str(tmpdir.join("bp-log.jsonl")))
+    client = app.test_client()
+
+    resp = _post(client, "/api/readings", {"arm": "L", "sys": 10, "dia": 80})
+    assert resp.status_code == 400
+    assert "高压数值不合法" in resp.get_json()["error"]
+    assert "50-300" in resp.get_json()["error"]
+
+    resp = _post(client, "/api/readings", {"arm": "L", "sys": 120, "dia": 80, "hr": 999})
+    assert resp.status_code == 400 and "心率" in resp.get_json()["error"]
+
+    resp = _post(client, "/api/body", {"weight": 5})
+    assert resp.status_code == 400 and "体重" in resp.get_json()["error"]
+
+    resp = _post(client, "/api/body", {})
+    assert resp.status_code == 400 and "至少填写一项" in resp.get_json()["error"]
+
+    # nothing was appended
+    assert client.get("/api/log").get_json()["events"] == []
+
+
 def test_api_normalizes_minute_timestamp(tmpdir):
     app = create_app(log_path=str(tmpdir.join("bp-log.jsonl")))
     client = app.test_client()

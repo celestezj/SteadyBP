@@ -50,8 +50,18 @@ def read_log(path, current=events.CURRENT_SCHEMA):
         if version > max_schema:
             max_schema = version
     readonly = max_schema > current
+
+    # Deletions are tombstones, not rewrites: a retract event hides its target
+    # for every reader, and the tombstones themselves never surface.
+    retracted = set()
+    for ev in raw:
+        if ev.get("type") == "retract" and isinstance(ev.get("target"), str):
+            retracted.add(ev["target"])
+
     result = []
     for ev in raw:
+        if ev.get("type") == "retract" or ev.get("id") in retracted:
+            continue
         if ev.get("schema", 1) < current:
             result.append(migrate_event(ev, current))
         else:

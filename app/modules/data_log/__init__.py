@@ -1,6 +1,6 @@
 from flask import Blueprint, current_app, jsonify, request
 
-from app.core.events import make_reading, make_body
+from app.core.events import make_reading, make_body, make_retract
 
 bp = Blueprint("data_log", __name__)
 
@@ -63,5 +63,22 @@ def add_body():
         )
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
+    store.append(event)
+    return jsonify({"event": event}), 201
+
+
+@bp.route("/api/log/<event_id>", methods=["DELETE"])
+def delete_event(event_id):
+    """Append a tombstone for a reading/body record; nothing is rewritten."""
+    store = _store()
+    result = store.read()
+    if result.readonly:
+        return jsonify({"error": "数据来自新版本软件，请先升级，暂为只读"}), 409
+    target = next((ev for ev in result.events if ev.get("id") == event_id), None)
+    if target is None:
+        return jsonify({"error": "记录不存在或已删除"}), 404
+    if target.get("type") not in ("reading", "body"):
+        return jsonify({"error": "该类型记录不支持删除"}), 400
+    event = make_retract(event_id)
     store.append(event)
     return jsonify({"event": event}), 201

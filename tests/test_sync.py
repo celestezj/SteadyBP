@@ -141,7 +141,7 @@ def test_sync_conflict_pauses(tmpdir):
     _identity(b)
     # Same id, different content on the B side.
     logstore.write_log(os.path.join(b, "data", "bp-log.jsonl"),
-                       [_make_event("dup", "2026-03-01T07:00:00", sys=999)])
+                       [_make_event("dup", "2026-03-01T07:00:00", sys=140)])
     _commit(b, "change dup")
 
     result = sync_logic.sync(b, "data/bp-log.jsonl")
@@ -169,7 +169,7 @@ def _conflict_clone(tmpdir):
     _git(["clone", bare, b], base)
     _identity(b)
     logstore.write_log(os.path.join(b, "data", "bp-log.jsonl"),
-                       [_make_event("dup", "2026-03-01T07:00:00", sys=999)])
+                       [_make_event("dup", "2026-03-01T07:00:00", sys=140)])
     _commit(b, "change dup")
     return bare, b, branch
 
@@ -202,7 +202,7 @@ def test_conflict_resolution_local(tmpdir):
 
     result = sync_logic.sync(b, "data/bp-log.jsonl", resolutions={"dup": "local"})
     assert result["status"] == "ok", result
-    assert _event_by_id(b, "dup")["sys"] == 999
+    assert _event_by_id(b, "dup")["sys"] == 140
 
 
 def test_conflict_resolution_invalid_value(tmpdir):
