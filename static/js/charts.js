@@ -1,0 +1,419 @@
+(function (global) {
+  "use strict";
+
+  var COLORS = { sys: "#d64541", dia: "#e67e22", hr: "#2e86de" };
+  var AXIS_NAME = { sys: "高压", dia: "低压", hr: "心率" };
+  var MISSING_FIT = "（缺失拟合）";
+
+  function daysMap(days) {
+    var map = {};
+    (days || []).forEach(function (d) { map[d.x] = d.date; });
+    return map;
+  }
+
+  // Split a polyline at legacy gaps (flat / cross views).
+  function splitRuns(points) {
+    var runs = [];
+    var cur = [];
+    for (var i = 0; i < points.length; i++) {
+      cur.push(points[i]);
+      if (points[i].dash_next || i === points.length - 1) {
+        runs.push(cur);
+        cur = [];
+      }
+    }
+    if (cur.length) { runs.push(cur); }
+    return runs;
+  }
+
+  function fitRequest(xs, ys, degree, evalXs) {
+    var body = { xs: xs, ys: ys, degree: degree };
+    if (evalXs) { body.eval_xs = evalXs; }
+    return fetch("/api/fit", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    }).then(function (r) { return r.json(); });
+  }
+
+  // Legacy fitting (flat / cross): fitted values at the measured x positions.
+  function applyFits(seriesList, degree) {
+    var tasks = seriesList.map(function (s) {
+      var xs = s.points.map(function (p) { return p.x; });
+      var ys = s.points.map(function (p) { return p.y; });
+      if (xs.length < 2) { s.__fit = []; return Promise.resolve(); }
+      return fitRequest(xs, ys, degree).then(function (j) {
+        s.__fit = j.fitted || [];
+      }).catch(function () { s.__fit = []; });
+    });
+    return Promise.all(tasks);
+  }
+
+  // degree 0: no polynomial. Missing days between two measured readings follow
+  // the straight line joining them; the ends extend flat from the nearest one.
+  function fillLinear(def, days) {
+    var pts = def.points || [];
+    var measured = {};
+    pts.forEach(function (p) { measured[p.x] = p; });
+    var idx = 0;
+    var prev = null;
+    def.__fitAll = null;
+    def.__all = days.map(function (d) {
+      while (idx < pts.length && pts[idx].x <= d.x) {
+        prev = pts[idx];
+        idx += 1;
+      }
+      var m = measured[d.x];
+      if (m) { return { x: d.x, y: m.y, date: d.date, measured: true }; }
+      var next = pts[idx] || null;
+      var y;
+      if (prev && next) {
+        y = prev.y + (next.y - prev.y) * (d.x - prev.x) / (next.x - prev.x);
+      } else if (prev) {
+        y = prev.y;
+      } else {
+        y = next.y;
+      }
+      return { x: d.x, y: y, date: d.date, measured: false };
+    });
+  }
+
+  // Aggregate view: every calendar day gets a value. Measured days keep the
+  // aggregate; missing days take the polynomial fit (degree >= 1) or the
+  // straight line between neighbours (degree 0) so they remain hoverable.
+  function prepareAggregate(result, degree) {
+    var days = result.days || [];
+    var tasks = (result.series || []).map(function (def) {
+      var pts = def.points || [];
+      def.__all = null;
+      def.__fitAll = null;
+      if (pts.length < 2 || !days.length) { return Promise.resolve(); }
+      if (degree < 1) {
+        fillLinear(def, days);
+        return Promise.resolve();
+      }
+      var measured = {};
+      pts.forEach(function (p) { measured[p.x] = p; });
+      var xs = pts.map(function (p) { return p.x; });
+      var ys = pts.map(function (p) { return p.y; });
+      var allX = days.map(function (d) { return d.x; });
+      return fitRequest(xs, ys, degree, allX).then(function (j) {
+        var fitted = j.fitted || [];
+        if (fitted.length !== days.length) { return; }
+        def.__fitAll = fitted;
+        def.__all = days.map(function (d, i) {
+          var m = measured[d.x];
+          if (m) { return { x: d.x, y: m.y, date: d.date, measured: true }; }
+          return { x: d.x, y: fitted[i], date: d.date, measured: false };
+        });
+      }).catch(function () {});
+    });
+    return Promise.all(tasks);
+  }
+
+  // Group consecutive days into solid (measured->measured) and dashed runs.
+  function dailyRuns(all) {
+    var runs = [];
+    var cur = null;
+    for (var i = 1; i < all.length; i++) {
+      var prev = all[i - 1];
+      var pt = all[i];
+      var solid = prev.measured && pt.measured;
+      if (cur && cur.solid === solid) {
+        cur.points.push(pt);
+      } else {
+        cur = { solid: solid, points: [prev, pt] };
+        runs.push(cur);
+      }
+    }
+    return runs;
+  }
+
+  function dataItem(p, missing, fit) {
+    return { value: [p.x, p.y], date: p.date, missing: !!missing, fit: !!fit };
+  }
+
+  function lineSeries(def, yAxisIndex, showFit) {
+    var color = COLORS[def.key] || "#666";
+    var out = [];
+
+    if (def.__all) {
+      dailyRuns(def.__all).forEach(function (run) {
+        var dashed = !run.solid;
+        out.push({
+          name: dashed ? def.name + MISSING_FIT : def.name,
+          type: "line",
+          yAxisIndex: yAxisIndex,
+          symbol: dashed ? "emptyCircle" : "circle",
+          symbolSize: 6,
+          itemStyle: { color: color },
+          lineStyle: {
+            color: color,
+            width: dashed ? 1.3 : 1.7,
+            type: dashed ? "dashed" : "solid"
+          },
+          data: run.points.map(function (p) {
+            var item = dataItem(p, !p.measured);
+            // Isolated measured days also sit inside a dashed run; keep their
+            // marker solid so the real reading stays visible.
+            if (dashed) {
+              item.symbol = p.measured ? "circle" : "emptyCircle";
+              item.symbolSize = 6;
+            }
+            return item;
+          })
+        });
+      });
+    } else {
+      var runs = splitRuns(def.points || []);
+      runs.forEach(function (run) {
+        out.push({
+          name: def.name,
+          type: "line",
+          yAxisIndex: yAxisIndex,
+          symbol: "circle",
+          symbolSize: 5,
+          itemStyle: { color: color },
+          lineStyle: { color: color, width: 1.6 },
+          data: run.map(function (p) { return dataItem(p); })
+        });
+      });
+      for (var i = 0; i < runs.length - 1; i++) {
+        var a = runs[i][runs[i].length - 1];
+        var b = runs[i + 1][0];
+        out.push({
+          name: def.name + "（缺失）",
+          type: "line",
+          yAxisIndex: yAxisIndex,
+          symbol: "none",
+          itemStyle: { color: color },
+          lineStyle: { color: color, type: "dashed", width: 1.2 },
+          data: [dataItem(a, true), dataItem(b, true)]
+        });
+      }
+    }
+
+    if (showFit) {
+      if (def.__fitAll && def.__all) {
+        out.push({
+          name: def.name + "（拟合）",
+          type: "line",
+          yAxisIndex: yAxisIndex,
+          symbol: "none",
+          smooth: true,
+          lineStyle: { color: color, width: 2.2, opacity: 0.5 },
+          data: def.__all.map(function (p, i) {
+            return dataItem({ x: p.x, y: def.__fitAll[i], date: p.date }, false, true);
+          })
+        });
+      } else if (def.__fit && def.points.length && def.__fit.length === def.points.length) {
+        out.push({
+          name: def.name + "（拟合）",
+          type: "line",
+          yAxisIndex: yAxisIndex,
+          symbol: "none",
+          smooth: true,
+          lineStyle: { color: color, width: 2.4, opacity: 0.55 },
+          data: def.points.map(function (p, idx) {
+            return dataItem({ x: p.x, y: def.__fit[idx], date: p.date }, false, true);
+          })
+        });
+      }
+    }
+
+    if (def.__markLines && out.length) {
+      out[0].markLine = {
+        silent: true,
+        symbol: "none",
+        lineStyle: { type: "dashed", color: "#b0b8c1" },
+        data: def.__markLines.map(function (y) { return { yAxis: y }; })
+      };
+    }
+    return out;
+  }
+
+  function fmtValue(v) {
+    if (typeof v !== "number") { return v; }
+    return Math.round(v * 10) / 10;
+  }
+
+  // A label per day smears 200+ dates into an unreadable band.
+  function labelStep(span) {
+    var steps = [1, 2, 3, 7, 14, 28];
+    for (var i = 0; i < steps.length; i++) {
+      if (span / steps[i] <= 16) { return steps[i]; }
+    }
+    return 28;
+  }
+
+  // One tooltip entry per day and metric: measured wins over fitted filler,
+  // the explicit fit overlay never duplicates it, and the date is the header.
+  function tooltipFormatter(dmap) {
+    return function (params) {
+      if (!params || !params.length) { return ""; }
+      var p0 = params[0];
+      var x = p0.value ? p0.value[0] : null;
+      var date = (p0.data && p0.data.date) ||
+        (x !== null ? dmap[Math.round(x)] : "");
+      var best = {};
+      params.forEach(function (p) {
+        var nm = p.seriesName || "";
+        if (nm.indexOf("（拟合）") >= 0) { return; }
+        var missing = (p.data && typeof p.data.missing === "boolean")
+          ? p.data.missing : nm.indexOf("（缺失") >= 0;
+        var base = nm.replace(/（缺失拟合）|（缺失）/g, "");
+        var cur = best[base];
+        if (!cur || (cur.missing && !missing)) {
+          best[base] = {
+            missing: missing,
+            value: p.value ? p.value[1] : (p.data && p.data.value ? p.data.value[1] : "")
+          };
+        }
+      });
+      var order = ["高压", "低压", "心率"];
+      var keys = order.filter(function (k) { return best[k]; });
+      Object.keys(best).forEach(function (k) {
+        if (order.indexOf(k) < 0) { keys.push(k); }
+      });
+      if (!keys.length) { return ""; }
+      var lines = keys.map(function (k) {
+        var e = best[k];
+        return (e.missing ? k + MISSING_FIT : k) + "：" + fmtValue(e.value);
+      });
+      return (date ? "<b>" + date + "</b><br/>" : "") + lines.join("<br/>");
+    };
+  }
+
+  function buildOption(seriesDefs, yAxes, days, showFit) {
+    var dmap = daysMap(days);
+    var hasRight = !!(yAxes && yAxes.right);
+    var yAxis = [{
+      type: "value", position: "left", scale: true,
+      name: yAxes && yAxes.left ? yAxes.left.unit : "",
+      axisLine: { lineStyle: { color: "#99a" } }
+    }];
+    if (hasRight) {
+      yAxis.push({
+        type: "value", position: "right", scale: true,
+        name: yAxes.right.unit,
+        axisLine: { lineStyle: { color: "#99a" } }
+      });
+    }
+    var legendNames = [];
+    (seriesDefs || []).forEach(function (def) {
+      if (def.name && legendNames.indexOf(def.name) < 0) { legendNames.push(def.name); }
+    });
+    var series = [];
+    (seriesDefs || []).forEach(function (def) {
+      var idx = (def.axis === "right" && hasRight) ? 1 : 0;
+      series = series.concat(lineSeries(def, idx, showFit));
+    });
+    var maxX = (days && days.length) ? days[days.length - 1].x : 1;
+    return {
+      tooltip: { trigger: "axis", formatter: tooltipFormatter(dmap) },
+      legend: { top: 0, data: legendNames, textStyle: { fontSize: 11 } },
+      grid: { left: 46, right: hasRight ? 52 : 18, top: 30, bottom: 26 },
+      xAxis: {
+        type: "value", min: 0, max: maxX, interval: labelStep(maxX),
+        axisLabel: {
+          fontSize: 10,
+          formatter: function (v) {
+            var d = dmap[Math.round(v)];
+            return d ? d.slice(5) : "";
+          }
+        }
+      },
+      yAxis: yAxis,
+      series: series
+    };
+  }
+
+  function makeChart(el) {
+    var chart = echarts.init(el);
+    var resize = function () { chart.resize(); };
+    window.addEventListener("resize", resize);
+    return chart;
+  }
+
+  function bindClick(chart, result, onPointClick) {
+    if (!onPointClick) { return; }
+    chart.on("click", function (params) {
+      var v = params && params.data && params.data.value;
+      if (v && v.length === 2) {
+        var d = daysMap(result.days)[Math.round(v[0])];
+        if (d) { onPointClick(d); }
+      }
+    });
+  }
+
+  function renderSingle(container, result, showFit, onPointClick) {
+    container.innerHTML = "";
+    var box = document.createElement("div");
+    box.className = "chart-box";
+    container.appendChild(box);
+    var chart = makeChart(box);
+    var option = buildOption(result.series, result.yAxes, result.days, showFit);
+    chart.setOption(option, true);
+    bindClick(chart, result, onPointClick);
+    return chart;
+  }
+
+  function renderCross(container, result, showFit, onPointClick) {
+    container.innerHTML = "";
+    var grid = document.createElement("div");
+    grid.className = "charts";
+    container.appendChild(grid);
+    result.subplots.forEach(function (sub) {
+      var wrap = document.createElement("div");
+      wrap.className = "subplot";
+      var title = document.createElement("h3");
+      title.textContent = sub.title;
+      wrap.appendChild(title);
+      var box = document.createElement("div");
+      box.className = "chart-box";
+      wrap.appendChild(box);
+      grid.appendChild(wrap);
+      var chart = makeChart(box);
+      chart.setOption(buildOption(sub.series, sub.yAxes, result.days, showFit), true);
+      bindClick(chart, result, onPointClick);
+    });
+  }
+
+  function attachMarks(seriesDefs, ref) {
+    if (!ref) { return; }
+    seriesDefs.forEach(function (def) {
+      if (def.key === "sys") { def.__markLines = ref.sys; }
+      if (def.key === "dia") { def.__markLines = ref.dia; }
+    });
+  }
+
+  function render(container, result, opts) {
+    opts = opts || {};
+    var degree = (typeof opts.degree === "number") ? opts.degree : 2;
+    var showFit = !!opts.fit && degree >= 1;
+    if (result.mode === "cross") {
+      var all = [];
+      result.subplots.forEach(function (s) {
+        attachMarks(s.series, s.reference_lines);
+        all = all.concat(s.series);
+      });
+      var crossReady = showFit ? applyFits(all, degree) : Promise.resolve();
+      return crossReady.then(function () {
+        renderCross(container, result, showFit, opts.onPointClick);
+      });
+    }
+    if (result.mode === "aggregate") {
+      return prepareAggregate(result, degree).then(function () {
+        attachMarks(result.series, result.reference_lines);
+        renderSingle(container, result, showFit, opts.onPointClick);
+      });
+    }
+    attachMarks(result.series, result.reference_lines);
+    var flatReady = showFit ? applyFits(result.series || [], degree) : Promise.resolve();
+    return flatReady.then(function () {
+      renderSingle(container, result, showFit, opts.onPointClick);
+    });
+  }
+
+  global.BPCharts = { render: render, COLORS: COLORS, AXIS_NAME: AXIS_NAME };
+})(window);

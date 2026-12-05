@@ -1,0 +1,4 @@
+Flask>=1.0,<2
+numpy>=1.14
+openpyxl>=2.5
+pytest>=3.5

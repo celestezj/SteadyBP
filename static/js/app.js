@@ -1,0 +1,480 @@
+(function () {
+  "use strict";
+
+  var PERIODS = [
+    { id: "early", label: "早" },
+    { id: "noon", label: "中" },
+    { id: "afternoon", label: "下" },
+    { id: "evening", label: "晚" }
+  ];
+  var SOURCES = [
+    { id: "L", label: "左臂" },
+    { id: "R", label: "右臂" },
+    { id: "HR", label: "心率" }
+  ];
+  var AGGS = [
+    { id: "mean", label: "均值" },
+    { id: "min", label: "最小值" },
+    { id: "max", label: "最大值" },
+    { id: "none", label: "平铺" }
+  ];
+
+  function apiGet(url) {
+    return fetch(url).then(function (r) { return r.json().then(function (j) { return { ok: r.ok, data: j }; }); });
+  }
+  function apiPost(url, body) {
+    return fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body || {})
+    }).then(function (r) { return r.json().then(function (j) { return { ok: r.ok, data: j }; }); });
+  }
+  function toast(msg, isErr) {
+    var t = document.getElementById("toast");
+    t.textContent = msg;
+    t.className = "toast" + (isErr ? " err" : "");
+    t.hidden = false;
+    clearTimeout(t._timer);
+    t._timer = setTimeout(function () { t.hidden = true; }, 2600);
+  }
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+
+  var viewsRoot = document.getElementById("views");
+  var navRoot = document.getElementById("nav");
+  var viewEls = {};
+  var activeId = null;
+
+  // ---- renderers registered per module id ----
+  var renderers = {
+    data_log: renderRecord,
+    checkin: renderCheckin,
+    analysis: renderAnalysis,
+    sync: renderSync
+  };
+
+  function showModule(id) {
+    activeId = id;
+    viewsRoot.classList.toggle("wide", id === "analysis");
+    Array.prototype.forEach.call(navRoot.children, function (btn) {
+      btn.classList.toggle("active", btn.dataset.id === id);
+    });
+    Object.keys(viewEls).forEach(function (vid) {
+      viewEls[vid].classList.toggle("active", vid === id);
+    });
+  }
+
+  function buildNav(modules) {
+    navRoot.innerHTML = "";
+    modules.slice().sort(function (a, b) {
+      var oa = a.nav ? a.nav.order : 99;
+      var ob = b.nav ? b.nav.order : 99;
+      return oa - ob;
+    }).forEach(function (m) {
+      var el = document.createElement("div");
+      el.className = "view";
+      viewsRoot.appendChild(el);
+      viewEls[m.id] = el;
+      var btn = document.createElement("button");
+      btn.textContent = m.nav ? m.nav.label : m.name;
+      btn.dataset.id = m.id;
+      btn.addEventListener("click", function () {
+        showModule(m.id);
+        renderModule(m.id, viewEls[m.id]);
+      });
+      navRoot.appendChild(btn);
+    });
+  }
+
+  function renderModule(id, el) {
+    var fn = renderers[id];
+    if (!fn) {
+      el.innerHTML = '<div class="card"><h2>' + escapeHtml(id) + '</h2>' +
+        '<p class="muted">该模块未提供前端渲染器（已通过 manifest 注册导航）。</p></div>';
+      return;
+    }
+    fn(el);
+  }
+
+  // ---------------- 记录 ----------------
+  function renderRecord(el) {
+    el.innerHTML =
+      '<div class="card"><h2>记录血压读数</h2>' +
+      '<div class="row">' +
+      '<label class="field">手臂<select id="rd-arm"><option value="L">左臂</option><option value="R">右臂</option></select></label>' +
+      '<label class="field">高压<input id="rd-sys" type="number" placeholder="131"></label>' +
+      '<label class="field">低压<input id="rd-dia" type="number" placeholder="94"></label>' +
+      '<label class="field">心率(可选)<input id="rd-hr" type="number" placeholder="76"></label>' +
+      '<label class="field">时间<input id="rd-ts" type="datetime-local"></label>' +
+      '<button class="primary" id="rd-save">保存读数</button>' +
+      '</div></div>' +
+      '<div class="card"><h2>记录体重 / 腰围</h2>' +
+      '<div class="row">' +
+      '<label class="field">体重(kg)<input id="bd-weight" type="number" step="0.1"></label>' +
+      '<label class="field">腰围(cm)<input id="bd-waist" type="number" step="0.1"></label>' +
+      '<label class="field">时间<input id="bd-ts" type="datetime-local"></label>' +
+      '<button class="primary" id="bd-save">保存</button>' +
+      '</div></div>' +
+      '<div class="card"><h2>最近记录</h2><div id="recent" class="muted">加载中…</div></div>';
+
+    el.querySelector("#rd-save").addEventListener("click", function () {
+      var body = {
+        arm: el.querySelector("#rd-arm").value,
+        sys: el.querySelector("#rd-sys").value,
+        dia: el.querySelector("#rd-dia").value
+      };
+      var hr = el.querySelector("#rd-hr").value;
+      if (hr) { body.hr = hr; }
+      var ts = el.querySelector("#rd-ts").value;
+      if (ts) { body.ts = ts; }
+      apiPost("/api/readings", body).then(function (res) {
+        if (!res.ok) { toast(res.data.error || "保存失败", true); return; }
+        toast("读数已保存");
+        loadRecent(el);
+      });
+    });
+
+    el.querySelector("#bd-save").addEventListener("click", function () {
+      var body = {};
+      var w = el.querySelector("#bd-weight").value;
+      var waist = el.querySelector("#bd-waist").value;
+      if (w) { body.weight = w; }
+      if (waist) { body.waist = waist; }
+      var ts = el.querySelector("#bd-ts").value;
+      if (ts) { body.ts = ts; }
+      apiPost("/api/body", body).then(function (res) {
+        if (!res.ok) { toast(res.data.error || "保存失败", true); return; }
+        toast("已保存");
+        loadRecent(el);
+      });
+    });
+
+    loadRecent(el);
+  }
+
+  function loadRecent(el) {
+    apiGet("/api/log").then(function (res) {
+      var events = (res.data.events || []).filter(function (e) {
+        return e.type === "reading" || e.type === "body";
+      }).slice(-15).reverse();
+      if (!events.length) { el.querySelector("#recent").textContent = "暂无记录"; return; }
+      var rows = events.map(function (e) {
+        if (e.type === "reading") {
+          return "<div class='checkitem'>" + escapeHtml(e.ts) + " · " +
+            (e.arm === "L" ? "左臂" : "右臂") + " · " + e.sys + "/" + e.dia +
+            (e.hr ? " · 心率 " + e.hr : "") + "</div>";
+        }
+        return "<div class='checkitem'>" + escapeHtml(e.ts) + " · 体重 " +
+          (e.weight || "-") + " · 腰围 " + (e.waist || "-") + "</div>";
+      }).join("");
+      el.querySelector("#recent").innerHTML = rows;
+    });
+  }
+
+  // ---------------- 打卡 ----------------
+  var checkinDate = null;
+
+  function renderCheckin(el) {
+    el.innerHTML = '<div class="card"><div id="ck-stats" class="stats"></div>' +
+      '<div id="ck-body" class="muted">加载中…</div></div>' +
+      '<div class="card"><h2>目标</h2><div id="ck-targets" class="muted"></div></div>';
+    loadCheckin(el);
+  }
+
+  function loadCheckin(el) {
+    var url = "/api/checkin" + (checkinDate ? ("?date=" + checkinDate) : "");
+    apiGet(url).then(function (res) {
+      var data = res.data;
+      var status = data.status;
+      checkinDate = status.date;
+      el.querySelector("#ck-stats").innerHTML =
+        "<div class='stat'>达标 <b>" + (status.achieved ? "是" : "否") + "</b></div>" +
+        "<div class='stat'>连续 <b>" + status.streak + "</b> 天</div>" +
+        "<div class='stat'>日期 <b>" + status.date + "</b></div>";
+
+      var html = "";
+      var groupNames = { must: "必做", bonus: "加分", weekly: "每周" };
+      ["must", "bonus", "weekly"].forEach(function (g) {
+        html += "<div class='group-title'>" + groupNames[g] + "</div>";
+        status.groups[g].forEach(function (it) {
+          html += "<label class='checkitem " + (it.done ? "done" : "") + "'>" +
+            "<input type='checkbox' data-item='" + it.id + "' " + (it.done ? "checked" : "") + "> " +
+            escapeHtml(it.label) + "</label>";
+        });
+      });
+      var body = el.querySelector("#ck-body");
+      body.className = "";
+      body.innerHTML = html;
+      body.querySelectorAll("input[type=checkbox]").forEach(function (cb) {
+        cb.addEventListener("change", function () {
+          apiPost("/api/checkin/toggle", {
+            date: checkinDate, item: cb.dataset.item, done: cb.checked
+          }).then(function (r) {
+            if (!r.ok) { toast(r.data.error || "保存失败", true); }
+            loadCheckin(el);
+          });
+        });
+      });
+
+      var t = data.targets || {};
+      var parts = [];
+      if (t.waist) {
+        parts.push("腰围 " + t.waist.value + "cm（<90：" + (t.waist.lt_90 ? "达标" : "未达标") + "）");
+      }
+      if (t.weight) {
+        parts.push("体重 " + t.weight.value + "kg（较首测 " + t.weight.drop + "kg，" +
+          (t.weight.reached ? "已达目标" : "目标-" + t.weight.target_drop + "kg") + "）");
+      }
+      el.querySelector("#ck-targets").textContent = parts.length ? parts.join("；") : "暂无体重/腰围数据";
+    });
+  }
+
+  // ---------------- 分析 ----------------
+  var analysisState = {
+    periods: ["early", "noon", "afternoon", "evening"],
+    sources: ["L", "R"],
+    aggregations: ["mean"],
+    cross: false,
+    fit: false,
+    degree: 2,
+    result: null
+  };
+  var analysisSeq = 0;
+
+  // Degree 0 is valid (straight-line gap fill); `parseInt(x) || 2` would lose it.
+  function parseDegree(value) {
+    var n = parseInt(value, 10);
+    if (isNaN(n)) { return 2; }
+    return Math.max(0, Math.min(6, n));
+  }
+
+  function chips(defs, selected, cls) {
+    return defs.map(function (d) {
+      var on = selected.indexOf(d.id) >= 0;
+      return "<label class='chip'><input type='checkbox' class='" + cls +
+        "' value='" + d.id + "' " + (on ? "checked" : "") + "> " + d.label + "</label>";
+    }).join("");
+  }
+
+  function radioChips(defs, selectedOne, cls) {
+    return defs.map(function (d) {
+      var on = d.id === selectedOne;
+      return "<label class='chip'><input type='radio' name='" + cls + "' class='" + cls +
+        "' value='" + d.id + "' " + (on ? "checked" : "") + "> " + d.label + "</label>";
+    }).join("");
+  }
+
+  function renderAnalysis(el) {
+    el.innerHTML =
+      '<div class="analysis-layout">' +
+      '<aside class="card analysis-filters"><h2>筛选</h2>' +
+      '<div class="group-title">时段</div><div class="chips" id="f-periods">' +
+      chips(PERIODS, analysisState.periods, "c-period") + '</div>' +
+      '<div class="group-title">数据源</div><div class="chips" id="f-sources">' +
+      chips(SOURCES, analysisState.sources, "c-source") + '</div>' +
+      '<div class="group-title">聚合方式</div><div class="chips" id="f-aggs">' +
+      radioChips(AGGS, analysisState.aggregations[0] || "mean", "c-agg") + '</div>' +
+      '<div class="group-title">视图</div><div class="chips">' +
+      '<label class="chip"><input type="checkbox" class="round" id="f-cross" ' +
+      (analysisState.cross ? "checked" : "") + '> 交叉组合</label>' +
+      '<label class="chip" title="多项式拟合曲线，阶数>=1有效">' +
+      '<input type="checkbox" class="round" id="f-fit" ' +
+      (analysisState.fit ? "checked" : "") + '> 拟合曲线</label>' +
+      '</div>' +
+      '<label class="field" style="margin-top:12px">拟合阶数' +
+      '<input id="f-degree" type="number" min="0" max="6" value="' +
+      analysisState.degree + '" style="width:70px"></label>' +
+      '</aside>' +
+      '<div class="analysis-main">' +
+      '<div id="analysis-chart"></div>' +
+      '<div id="analysis-drill"></div>' +
+      '</div></div>';
+
+    el.querySelectorAll("input[type=checkbox], input[type=radio]").forEach(function (cb) {
+      cb.addEventListener("change", function () { collectAnalysis(el); });
+    });
+    el.querySelector("#f-degree").addEventListener("change", function () {
+      analysisState.degree = parseDegree(this.value);
+      rerender();
+    });
+
+    runAnalysis(el);
+  }
+
+  function collect(sel, cls) {
+    var out = [];
+    document.querySelectorAll(sel + " input." + cls).forEach(function (cb) {
+      if (cb.checked) { out.push(cb.value); }
+    });
+    return out;
+  }
+
+  function collectAnalysis(el) {
+    analysisState.periods = collect("#f-periods", "c-period");
+    analysisState.sources = collect("#f-sources", "c-source");
+    var agg = document.querySelector("#f-aggs input.c-agg:checked");
+    analysisState.aggregations = (agg && agg.value !== "none") ? [agg.value] : [];
+    analysisState.cross = el.querySelector("#f-cross").checked;
+    analysisState.fit = el.querySelector("#f-fit").checked;
+    analysisState.degree = parseDegree(el.querySelector("#f-degree").value);
+    runAnalysis(el);
+  }
+
+  function runAnalysis(el) {
+    var seq = ++analysisSeq;
+    if (analysisState.cross &&
+        (!analysisState.periods.length || !analysisState.sources.length || !analysisState.aggregations.length)) {
+      analysisState.result = null;
+      el.querySelector("#analysis-chart").innerHTML =
+        "<div class='card muted'>交叉模式下每个维度至少选择一项。</div>";
+      return;
+    }
+    var params = {
+      periods: analysisState.periods,
+      sources: analysisState.sources,
+      aggregations: analysisState.aggregations,
+      cross: analysisState.cross
+    };
+    apiPost("/api/analysis", params).then(function (res) {
+      if (seq !== analysisSeq) { return; }
+      if (!res.ok) { toast(res.data.error || "分析失败", true); return; }
+      analysisState.result = res.data;
+      rerender();
+    });
+  }
+
+  function rerender() {
+    var el = viewEls["analysis"];
+    if (!el || !analysisState.result) { return; }
+    if (analysisState.cross &&
+        (!analysisState.periods.length || !analysisState.sources.length || !analysisState.aggregations.length)) {
+      return;
+    }
+    BPCharts.render(el.querySelector("#analysis-chart"), analysisState.result, {
+      fit: analysisState.fit,
+      degree: analysisState.degree,
+      onPointClick: function (date) { showDrill(date); }
+    });
+  }
+
+  function showDrill(date) {
+    apiGet("/api/analysis/drilldown?date=" + encodeURIComponent(date)).then(function (res) {
+      var el = viewEls["analysis"].querySelector("#analysis-drill");
+      var d = res.data;
+      var html = "<div class='drill'><h3>" + escapeHtml(date) + " 明细" +
+        (d.merged ? "（已合并超过4个大次）" : "") + "</h3>";
+      if (!d.sessions || !d.sessions.length) {
+        html += "<p class='muted'>当天无读数</p></div>";
+        el.innerHTML = html;
+        return;
+      }
+      d.sessions.forEach(function (s) {
+        html += "<h4>" + s.period_label + " · 代表时刻 " + s.time +
+          " · 均值 " + (s.mean.sys || "-") + "/" + (s.mean.dia || "-") +
+          (s.mean.hr ? " · 心率 " + s.mean.hr : "") + "</h4>";
+        html += "<table><thead><tr><th>时间</th><th>手臂</th><th>高压</th><th>低压</th><th>心率</th></tr></thead><tbody>";
+        s.readings.forEach(function (r) {
+          html += "<tr><td>" + r.time + "</td><td>" + (r.arm === "L" ? "左臂" : "右臂") +
+            "</td><td>" + r.sys + "</td><td>" + r.dia + "</td><td>" + (r.hr || "-") + "</td></tr>";
+        });
+        html += "</tbody></table>";
+      });
+      html += "</div>";
+      el.innerHTML = html;
+    });
+  }
+
+  // ---------------- 同步 ----------------
+  function eventSummary(ev) {
+    if (!ev) return "（无）";
+    if (ev.type === "reading") {
+      return "读数 " + ev.ts + " " + (ev.arm === "L" ? "左臂" : "右臂") +
+        " " + ev.sys + "/" + ev.dia + (ev.hr != null ? " 心率 " + ev.hr : "");
+    }
+    if (ev.type === "habit") {
+      return "打卡 " + ev.ts + " 完成 " + (ev.done || []).join("、");
+    }
+    if (ev.type === "body") {
+      return "体征 " + ev.ts +
+        (ev.weight != null ? " 体重 " + ev.weight : "") +
+        (ev.waist != null ? " 腰围 " + ev.waist : "");
+    }
+    return ev.type + " " + ev.ts;
+  }
+
+  function renderConflicts(el2, conflicts) {
+    var html = "<div class='checkitem'>检测到 " + conflicts.length +
+      " 处同 id 冲突，已暂停自动合并，请逐条裁决。</div><div class='conflicts'>";
+    conflicts.forEach(function (c, i) {
+      html += "<div class='conflict-row' data-id='" + escapeHtml(c.id) + "'>" +
+        "<h4>事件 " + escapeHtml(c.id) + "</h4>" +
+        "<label><input type='radio' name='res" + i + "' value='local' checked> 保留本地：" +
+        "<span class='muted'>" + escapeHtml(eventSummary(c.local)) + "</span></label>" +
+        "<label><input type='radio' name='res" + i + "' value='remote'> 采用远端：" +
+        "<span class='muted'>" + escapeHtml(eventSummary(c.remote)) + "</span></label>" +
+        "</div>";
+    });
+    html += "</div><div class='row'><button class='primary' id='sync-resolve'>裁决并继续同步</button></div>";
+    el2.innerHTML = html;
+    el2.querySelector("#sync-resolve").addEventListener("click", function () {
+      var resolutions = {};
+      Array.prototype.forEach.call(el2.querySelectorAll(".conflict-row"), function (row) {
+        var checked = row.querySelector("input[type=radio]:checked");
+        resolutions[row.dataset.id] = checked ? checked.value : "local";
+      });
+      toast("正在合并…");
+      apiPost("/api/sync", { resolutions: resolutions }).then(function (res) {
+        renderSyncResult(el2, res.data);
+      });
+    });
+  }
+
+  function renderSyncResult(el2, d) {
+    if (d.status === "ok") {
+      el2.innerHTML = "<div class='checkitem done'>同步完成：本地新增 " + d.local_added +
+        " 条，远端新增 " + d.remote_added + " 条</div>";
+      toast("同步完成");
+    } else if (d.status === "conflict") {
+      renderConflicts(el2, d.conflicts);
+      toast("存在冲突，已暂停", true);
+    } else {
+      el2.innerHTML = "<div class='checkitem'>" + escapeHtml(d.message || "同步中止") + "</div>";
+      toast(d.message || "同步中止", true);
+    }
+  }
+
+  function renderSync(el) {
+    el.innerHTML =
+      '<div class="card"><h2>同步</h2><div id="sync-status" class="muted">检查前置条件…</div>' +
+      '<div class="row" style="margin-top:12px"><button class="primary" id="sync-run">同步</button></div>' +
+      '<div id="sync-result" style="margin-top:12px"></div></div>';
+    apiGet("/api/sync/status").then(function (res) {
+      var checks = res.data.checks || [];
+      el.querySelector("#sync-status").innerHTML = checks.map(function (c) {
+        return "<div class='checkitem " + (c.ok ? "done" : "") + "'>" + (c.ok ? "✓ " : "✗ ") +
+          escapeHtml(c.message) + "</div>";
+      }).join("");
+    });
+    el.querySelector("#sync-run").addEventListener("click", function () {
+      toast("同步中…");
+      apiPost("/api/sync", {}).then(function (res) {
+        renderSyncResult(el.querySelector("#sync-result"), res.data);
+      });
+    });
+  }
+
+  // ---------------- init ----------------
+  apiGet("/api/modules").then(function (res) {
+    var modules = res.data.modules || [];
+    if (!modules.length) {
+      viewsRoot.innerHTML = "<div class='card muted'>未发现任何模块。</div>";
+      return;
+    }
+    buildNav(modules);
+    showModule(modules[0].id);
+    renderModule(modules[0].id, viewEls[modules[0].id]);
+  });
+})();

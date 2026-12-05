@@ -1,5 +1,9 @@
-# 个人数据与密钥 —— 绝不提交到公开仓库
-data/
+# 密钥与凭据 —— 绝不提交到公开仓库（凭据应存放在仓库之外）
+openspec/
+
+# 注意：data/ 需纳入版本控制以供跨设备同步，故不在此忽略；
+# 其中的凭据类文件（*.token / *.key / *.pem）仍于下方忽略。
+
 .env
 *.token
 *.key
@@ -8,11 +12,13 @@ data/
 # Python
 __pycache__/
 *.pyc
+.pytest_cache/
 .venv/
 venv/
 
-# OS / 编辑器
+# OS / 编辑器 / 本地工具
 Thumbs.db
 desktop.ini
 .vscode/
 .idea/
+.claude/

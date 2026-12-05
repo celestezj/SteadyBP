@@ -1,0 +1,54 @@
+import os
+
+from flask import Flask, jsonify, render_template
+
+from .core import paths
+from .core import logstore
+from .core.config import load_config
+from .core.registry import discover
+
+
+class Store(object):
+    """Shared data-access facade handed to modules via ``app.extensions``."""
+
+    def __init__(self, log_path, config_path):
+        self.log_path = log_path
+        self.config_path = config_path
+
+    def read(self):
+        return logstore.read_log(self.log_path)
+
+    def append(self, event):
+        logstore.append_event(self.log_path, event)
+
+    def config(self):
+        return load_config(self.config_path)
+
+
+def create_app(log_path=None, config_path=None):
+    root = paths.PROJECT_ROOT
+    app = Flask(
+        __name__,
+        template_folder=os.path.join(root, "templates"),
+        static_folder=os.path.join(root, "static"),
+    )
+    app.config["LOG_PATH"] = log_path or paths.LOG_PATH
+    app.config["CONFIG_PATH"] = config_path or paths.CONFIG_PATH
+    app.config["PROJECT_ROOT"] = paths.PROJECT_ROOT
+    # Local app: always revalidate static assets so JS/CSS edits show up.
+    app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0
+    app.extensions["store"] = Store(app.config["LOG_PATH"], app.config["CONFIG_PATH"])
+
+    registry = discover()
+    registry.register_blueprints(app)
+    app.extensions["registry"] = registry
+
+    @app.route("/")
+    def index():
+        return render_template("index.html")
+
+    @app.route("/api/modules")
+    def modules():
+        return jsonify({"modules": registry.frontend_manifests()})
+
+    return app
