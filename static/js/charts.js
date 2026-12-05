@@ -173,7 +173,7 @@
             // marker solid so the real reading stays visible.
             if (dashed) {
               item.symbol = p.measured ? "circle" : "emptyCircle";
-              item.symbolSize = 6;
+              item.symbolSize = p.measured ? 6 : 4;
             }
             return item;
           })
