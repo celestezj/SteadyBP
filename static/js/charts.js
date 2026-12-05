@@ -1,7 +1,8 @@
 (function (global) {
   "use strict";
 
-  var COLORS = { sys: "#d64541", dia: "#e67e22", hr: "#2e86de" };
+  var COLORS = { sys: "#d64541", dia: "#e67e22", hr: "#2e86de",
+                 weight: "#16a085", waist: "#8e44ad" };
   var AXIS_NAME = { sys: "高压", dia: "低压", hr: "心率" };
   var MISSING_FIT = "（缺失拟合）";
 
@@ -413,6 +414,8 @@
       yAxis[0].max = Math.ceil(hi + pad);
     }
     var maxX = (days && days.length) ? days[days.length - 1].x : 1;
+    // A single recorded day has x==0; without a positive span nothing renders.
+    if (!(maxX > 0)) { maxX = 1; }
     return {
       tooltip: { trigger: "axis", formatter: tooltipFormatter(dmap) },
       legend: { top: 0, data: legendNames, textStyle: { fontSize: 11 } },
@@ -496,6 +499,41 @@
     });
   }
 
+  // Weight and waist each get their own stacked chart with its own day window.
+  // Nothing here binds drilldown: body records have no BP sessions behind them.
+  function renderBody(container, result, showFit, colors) {
+    container.innerHTML = "";
+    var stack = document.createElement("div");
+    stack.className = "body-charts";
+    container.appendChild(stack);
+    (result.subplots || []).forEach(function (sub) {
+      var wrap = document.createElement("div");
+      wrap.className = "subplot";
+      // Attach before echarts.init: a detached container measures 0x0 and the
+      // canvas would never be painted.
+      stack.appendChild(wrap);
+      var title = document.createElement("h3");
+      title.textContent = sub.title;
+      wrap.appendChild(title);
+      var hasData = (sub.series || []).some(function (s) {
+        return s.points && s.points.length;
+      });
+      if (!hasData) {
+        var empty = document.createElement("p");
+        empty.className = "muted body-empty";
+        empty.textContent = "暂无记录";
+        wrap.appendChild(empty);
+      } else {
+        var box = document.createElement("div");
+        box.className = "chart-box";
+        wrap.appendChild(box);
+        var chart = makeChart(box);
+        chart.setOption(buildOption(sub.series, sub.yAxes, sub.days || result.days,
+                                    showFit, colors), true);
+      }
+    });
+  }
+
   function renderCross(container, result, showFit, onPointClick, colors) {
     container.innerHTML = "";
     var grid = document.createElement("div");
@@ -539,6 +577,15 @@
     var degree = (typeof opts.degree === "number") ? opts.degree : 2;
     var showFit = !!opts.fit && degree >= 1;
     var showRef = opts.refLines !== false;
+    if (result.mode === "body") {
+      // Missing days are filled from the fit (or linear interpolation at
+      // degree 0), so gaps stay hoverable with the 缺失拟合 marker.
+      return Promise.all((result.subplots || []).map(function (sub) {
+        return prepareAggregate(sub, degree);
+      })).then(function () {
+        renderBody(container, result, showFit, opts.colors);
+      });
+    }
     if (result.mode === "cross") {
       var all = [];
       result.subplots.forEach(function (s) {

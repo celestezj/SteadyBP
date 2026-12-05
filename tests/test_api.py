@@ -107,6 +107,21 @@ def test_api_rejects_invalid_values(tmpdir):
     assert client.get("/api/log").get_json()["events"] == []
 
 
+def test_api_body_analysis(tmpdir):
+    app = create_app(log_path=str(tmpdir.join("bp-log.jsonl")))
+    client = app.test_client()
+    _post(client, "/api/body", {"weight": 76.5, "ts": "2026-03-01T07:00:00"})
+    _post(client, "/api/body", {"waist": 88, "ts": "2026-03-02T07:00:00"})
+
+    resp = _post(client, "/api/analysis", {"body": ["weight", "waist"]})
+    assert resp.status_code == 200
+    data = resp.get_json()
+    assert data["mode"] == "body"
+    subs = {s["metric"]: s for s in data["subplots"]}
+    assert subs["weight"]["series"][0]["points"][0]["y"] == 76.5
+    assert subs["waist"]["series"][0]["points"][0]["y"] == 88
+
+
 def test_api_normalizes_minute_timestamp(tmpdir):
     app = create_app(log_path=str(tmpdir.join("bp-log.jsonl")))
     client = app.test_client()

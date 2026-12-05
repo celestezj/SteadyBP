@@ -20,6 +20,7 @@ from .clustering import cluster_times
 
 AGG_LABELS = {"mean": "均值", "min": "最小值", "max": "最大值"}
 SOURCE_LABELS = {"L": "左臂", "R": "右臂", "HR": "心率"}
+BODY_METRICS = {"weight": ("体重", "kg"), "waist": ("腰围", "cm")}
 
 
 def load_readings(events, start_hour=5):
@@ -329,6 +330,72 @@ def build_cross(sessions_map, days, day0, periods, sources, aggs, config):
     }
 
 
+def build_body(events, metrics, start_hour, config):
+    """Body charts are independent plots: raw daily means plus fit support.
+
+    Each selected metric gets its own subplot and its own day window, so a
+    sparse waist series is not stretched across a long weight timeline. Missing
+    days are left out of ``points``; the frontend fills them from the fit (the
+    same 缺失拟合 behaviour as the BP aggregate view).
+    """
+    records = []
+    for ev in events:
+        if ev.get("type") != "body":
+            continue
+        try:
+            dt = parse_ts(ev["ts"])
+        except (ValueError, KeyError):
+            continue
+        records.append((bio_day(dt, start_hour), ev))
+
+    subplots = []
+    union = set()
+    for metric in ("weight", "waist"):
+        if metric not in metrics:
+            continue
+        name, unit = BODY_METRICS[metric]
+        by_day = {}
+        for day, ev in records:
+            value = ev.get(metric)
+            if value is None:
+                continue
+            by_day.setdefault(day, []).append(float(value))
+        if by_day:
+            day0 = min(by_day)
+            days = day_list(day0, max(by_day))
+            points = [{"x": (d - day0).days,
+                       "y": round(sum(by_day[d]) / float(len(by_day[d])), 2),
+                       "date": d.isoformat()} for d in sorted(by_day)]
+            _mark_gaps(points)
+            day_payload = _days_payload(days, day0)
+        else:
+            points = []
+            days = []
+            day_payload = []
+        union.update(days)
+        subplots.append({
+            "metric": metric,
+            "title": name + "趋势",
+            "series": [{"key": metric, "name": name, "unit": unit,
+                        "axis": "left", "points": points}],
+            "yAxes": {"left": {"unit": unit, "name": name}},
+            "days": day_payload,
+        })
+
+    if union:
+        all_days = day_list(min(union), max(union))
+        overall = _days_payload(all_days, min(union))
+    else:
+        overall = []
+    return {
+        "mode": "body",
+        "subplots": subplots,
+        "days": overall,
+        "merged_days": [],
+        "caliber_version": config.get("caliber_version"),
+    }
+
+
 def _plot_xs(result):
     if result.get("mode") == "cross":
         return [p["x"] for sub in result.get("subplots", [])
@@ -338,6 +405,10 @@ def _plot_xs(result):
 
 def analyze(events, params, config):
     start_hour = config["cluster"]["bio_day_start_hour"]
+    body_metrics = [m for m in ("weight", "waist")
+                    if m in (params.get("body") or [])]
+    if body_metrics:
+        return build_body(events, body_metrics, start_hour, config)
     readings = load_readings(events, start_hour)
     if readings:
         all_days = sorted(set(r["bio_day"] for r in readings))

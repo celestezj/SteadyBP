@@ -2,7 +2,7 @@ import pytest
 
 from app.analysis import aggregate
 from app.core.config import default_config
-from app.core.events import make_reading
+from app.core.events import make_reading, make_body
 
 ALL = ["early", "noon", "afternoon", "evening"]
 
@@ -149,6 +149,59 @@ def test_reference_lines_present_for_bp():
         events, {"periods": ALL, "sources": ["L"], "aggregations": ["mean"]}, cfg())
     assert res["reference_lines"]["sys"] == [130, 140]
     assert res["reference_lines"]["dia"] == [80, 90]
+
+
+def test_body_weight_daily_mean_and_gap():
+    events = [
+        make_body(weight=70, ts="2026-03-01T07:00:00"),
+        make_body(weight=72, ts="2026-03-01T20:00:00"),
+        make_body(weight=69.5, ts="2026-03-04T07:00:00"),
+    ]
+    res = aggregate.analyze(events, {"body": ["weight"]}, cfg())
+    assert res["mode"] == "body"
+    assert len(res["subplots"]) == 1
+    sub = res["subplots"][0]
+    assert sub["metric"] == "weight"
+    assert sub["series"][0]["key"] == "weight"
+    pts = sub["series"][0]["points"]
+    assert [p["y"] for p in pts] == [71.0, 69.5]
+    assert [p["x"] for p in pts] == [0, 3]
+    assert pts[0]["dash_next"] is True
+    # Full span is returned so the frontend can fill missing days.
+    assert len(sub["days"]) == 4
+
+
+def test_body_metrics_have_independent_windows():
+    events = [
+        make_body(weight=70, ts="2026-03-01T07:00:00"),
+        make_body(waist=88, ts="2026-03-10T07:00:00"),
+    ]
+    res = aggregate.analyze(events, {"body": ["weight", "waist"]}, cfg())
+    subs = {s["metric"]: s for s in res["subplots"]}
+    assert set(subs) == {"weight", "waist"}
+    assert len(subs["weight"]["days"]) == 1
+    assert subs["waist"]["series"][0]["points"][0]["x"] == 0
+
+
+def test_body_ignores_bp_parameters():
+    events = [
+        make_body(weight=70, ts="2026-03-01T07:00:00"),
+        rd("L", 130, 80, "2026-03-01T07:00:00"),
+    ]
+    res = aggregate.analyze(events, {
+        "body": ["weight"], "cross": True,
+        "periods": [], "sources": [], "aggregations": [],
+    }, cfg())
+    assert res["mode"] == "body"
+
+
+def test_body_metric_without_records_is_empty():
+    events = [make_body(weight=70, ts="2026-03-01T07:00:00")]
+    res = aggregate.analyze(events, {"body": ["waist"]}, cfg())
+    sub = res["subplots"][0]
+    assert sub["metric"] == "waist"
+    assert sub["series"][0]["points"] == []
+    assert sub["days"] == []
 
 
 def test_drilldown_structure():

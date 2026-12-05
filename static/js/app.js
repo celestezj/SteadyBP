@@ -18,6 +18,10 @@
     { id: "max", label: "最大值" },
     { id: "none", label: "平铺" }
   ];
+  var BODY_METRICS = [
+    { id: "weight", label: "体重记录表" },
+    { id: "waist", label: "腰围记录表" }
+  ];
   var COLOR_METRICS = [
     { key: "sys", label: "高压" },
     { key: "dia", label: "低压" },
@@ -98,6 +102,17 @@
   var navRoot = document.getElementById("nav");
   var viewEls = {};
   var activeId = null;
+  var ACTIVE_VIEW_KEY = "steadybp.activeView";
+
+  function loadActiveView() {
+    try { return window.localStorage.getItem(ACTIVE_VIEW_KEY); }
+    catch (e) { return null; }
+  }
+
+  function saveActiveView(id) {
+    try { window.localStorage.setItem(ACTIVE_VIEW_KEY, id); }
+    catch (e) { /* storage unavailable: fall back to default tab */ }
+  }
 
   // ---- renderers registered per module id ----
   var renderers = {
@@ -109,6 +124,7 @@
 
   function showModule(id) {
     activeId = id;
+    saveActiveView(id);
     viewsRoot.classList.toggle("wide", id === "analysis");
     Array.prototype.forEach.call(navRoot.children, function (btn) {
       btn.classList.toggle("active", btn.dataset.id === id);
@@ -321,6 +337,7 @@
     fit: false,
     degree: 2,
     refLines: true,
+    body: [],
     colors: {
       sys: BPCharts.COLORS.sys,
       dia: BPCharts.COLORS.dia,
@@ -366,6 +383,10 @@
     // "none" (平铺) is stored as an empty aggregation list, never as an id.
     var aggs = pickArray(saved.aggregations, AGGS.filter(function (d) { return d.id !== "none"; }));
     if (aggs) { analysisState.aggregations = aggs; }
+    // Body charts replace the BP view and lock the BP-only controls; restore
+    // only metric ids the UI can actually render.
+    var body = pickArray(saved.body, BODY_METRICS);
+    if (body) { analysisState.body = body; }
     if (typeof saved.cross === "boolean") { analysisState.cross = saved.cross; }
     if (typeof saved.fit === "boolean") { analysisState.fit = saved.fit; }
     if (typeof saved.refLines === "boolean") { analysisState.refLines = saved.refLines; }
@@ -392,6 +413,7 @@
         fit: analysisState.fit,
         degree: analysisState.degree,
         refLines: analysisState.refLines,
+        body: analysisState.body,
         colors: analysisState.colors
       }));
     } catch (e) { /* storage unavailable: parameters still work this session */ }
@@ -415,18 +437,46 @@
     }).join("");
   }
 
+  // Body charts only support the fit controls; every BP-only knob is disabled
+  // and dimmed so it is obvious the current selection ignores it.
+  function updateFilterDisabled(el) {
+    var on = analysisState.body.length > 0;
+    ["g-periods", "g-sources", "g-aggs", "g-ref", "g-colors"].forEach(function (id) {
+      var group = el.querySelector("#" + id);
+      if (!group) { return; }
+      group.classList.toggle("disabled", on);
+      Array.prototype.forEach.call(group.querySelectorAll("input, button"), function (c) {
+        c.disabled = on;
+      });
+    });
+    var cross = el.querySelector("#f-cross");
+    if (cross) { cross.disabled = on; }
+    var crossLabel = el.querySelector("#f-cross-label");
+    if (crossLabel) { crossLabel.classList.toggle("disabled", on); }
+  }
+
   function renderAnalysis(el) {
     el.innerHTML =
       '<div class="analysis-layout">' +
       '<aside class="card analysis-filters"><h2>参数</h2>' +
+      '<div class="group-title">体征图</div><div class="chips" id="f-body">' +
+      BODY_METRICS.map(function (m) {
+        var on = analysisState.body.indexOf(m.id) >= 0;
+        return "<label class='chip'><input type='checkbox' class='c-body' value='" +
+          m.id + "' " + (on ? "checked" : "") + "> " + m.label + "</label>";
+      }).join("") +
+      '</div>' +
+      '<div class="filter-group" id="g-periods">' +
       '<div class="group-title">时段</div><div class="chips" id="f-periods">' +
-      chips(PERIODS, analysisState.periods, "c-period") + '</div>' +
+      chips(PERIODS, analysisState.periods, "c-period") + '</div></div>' +
+      '<div class="filter-group" id="g-sources">' +
       '<div class="group-title">数据源</div><div class="chips" id="f-sources">' +
-      chips(SOURCES, analysisState.sources, "c-source") + '</div>' +
+      chips(SOURCES, analysisState.sources, "c-source") + '</div></div>' +
+      '<div class="filter-group" id="g-aggs">' +
       '<div class="group-title">聚合方式</div><div class="chips" id="f-aggs">' +
-      radioChips(AGGS, analysisState.aggregations[0] || "none", "c-agg") + '</div>' +
+      radioChips(AGGS, analysisState.aggregations[0] || "none", "c-agg") + '</div></div>' +
       '<div class="group-title">视图</div><div class="chips">' +
-      '<label class="chip"><input type="checkbox" class="round" id="f-cross" ' +
+      '<label class="chip" id="f-cross-label"><input type="checkbox" class="round" id="f-cross" ' +
       (analysisState.cross ? "checked" : "") + '> 交叉组合</label>' +
       '<label class="chip" title="多项式拟合曲线，阶数>=1有效">' +
       '<input type="checkbox" class="round" id="f-fit" ' +
@@ -435,11 +485,13 @@
       '<label class="field" style="margin-top:12px">拟合阶数' +
       '<input id="f-degree" type="number" min="0" max="6" value="' +
       analysisState.degree + '" style="width:70px"></label>' +
+      '<div class="filter-group" id="g-ref">' +
       '<div class="group-title">参考线</div><div class="chips">' +
       '<label class="chip" title="绿线：健康边界 130/80；红线：危险阈值 140/90；黄色带：130~140 / 80~90 缓冲区">' +
       '<input type="checkbox" class="round" id="f-ref" ' +
       (analysisState.refLines ? "checked" : "") + '> 显示参考线</label>' +
-      '</div>' +
+      '</div></div>' +
+      '<div class="filter-group" id="g-colors">' +
       '<div class="group-title">颜色</div><div class="color-rows">' +
       COLOR_METRICS.map(function (m) {
         return "<div class='color-row'>" +
@@ -449,7 +501,7 @@
           "<button type='button' class='color-btn' data-metric='" + m.key +
           "'>设置颜色</button></div>";
       }).join("") +
-      '</div>' +
+      '</div></div>' +
       '</aside>' +
       '<div class="analysis-main">' +
       '<div id="analysis-chart"></div>' +
@@ -479,6 +531,7 @@
       });
     });
 
+    updateFilterDisabled(el);
     runAnalysis(el);
   }
 
@@ -535,6 +588,7 @@
   }
 
   function collectAnalysis(el) {
+    analysisState.body = collect("#f-body", "c-body");
     analysisState.periods = collect("#f-periods", "c-period");
     analysisState.sources = collect("#f-sources", "c-source");
     var agg = document.querySelector("#f-aggs input.c-agg:checked");
@@ -543,6 +597,7 @@
     analysisState.fit = el.querySelector("#f-fit").checked;
     analysisState.degree = parseDegree(el.querySelector("#f-degree").value);
     analysisState.refLines = el.querySelector("#f-ref").checked;
+    updateFilterDisabled(el);
     saveAnalysisParams();
     runAnalysis(el);
   }
@@ -570,6 +625,15 @@
 
   function runAnalysis(el) {
     var seq = ++analysisSeq;
+    if (analysisState.body.length) {
+      apiPost("/api/analysis", { body: analysisState.body }).then(function (res) {
+        if (seq !== analysisSeq) { return; }
+        if (!res.ok) { toast(res.data.error || "分析失败", true); return; }
+        analysisState.result = res.data;
+        rerender();
+      });
+      return;
+    }
     if (analysisState.cross &&
         (!analysisState.periods.length || !analysisState.sources.length || !analysisState.aggregations.length)) {
       analysisState.result = null;
@@ -593,7 +657,7 @@
   function rerender() {
     var el = viewEls["analysis"];
     if (!el || !analysisState.result) { return; }
-    if (analysisState.cross &&
+    if (!analysisState.body.length && analysisState.cross &&
         (!analysisState.periods.length || !analysisState.sources.length || !analysisState.aggregations.length)) {
       return;
     }
@@ -736,7 +800,9 @@
       return;
     }
     buildNav(modules);
-    showModule(modules[0].id);
-    renderModule(modules[0].id, viewEls[modules[0].id]);
+    var saved = loadActiveView();
+    var initial = modules.some(function (m) { return m.id === saved; }) ? saved : modules[0].id;
+    showModule(initial);
+    renderModule(initial, viewEls[initial]);
   });
 })();

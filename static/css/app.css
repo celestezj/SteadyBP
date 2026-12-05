@@ -89,6 +89,13 @@ button.ghost { background: #fff; color: #3a8ee6; border: 1px solid #3a8ee6; bord
   #analysis-chart > .chart-box { height: 420px; }
 }
 .group-title { font-size: 13px; color: #6b7c8c; margin: 14px 0 8px; }
+.filter-group.disabled { opacity: .4; }
+.filter-group.disabled input, .filter-group.disabled button { pointer-events: none; }
+.chip.disabled { opacity: .4; }
+.chip.disabled input { pointer-events: none; }
+.body-charts { display: flex; flex-direction: column; gap: 14px; }
+.body-charts .chart-box { height: 300px; }
+.body-charts .body-empty { padding: 26px 10px; margin: 0; }
 .color-rows { display: flex; flex-direction: column; gap: 8px; }
 .color-row { display: flex; align-items: center; gap: 8px; font-size: 13px; }
 .color-dot { width: 14px; height: 14px; border-radius: 50%; border: 1px solid rgba(0,0,0,.15); flex: 0 0 auto; }
