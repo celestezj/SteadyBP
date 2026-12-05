@@ -278,6 +278,68 @@
     return Math.max(0, Math.min(6, n));
   }
 
+  // Analysis parameters survive a reload via localStorage. Restored values are
+  // validated against the current option lists, so a stale or hand-edited entry
+  // can never put the sidebar into a state the UI cannot represent.
+  var ANALYSIS_STORE_KEY = "steadybp.analysisParams";
+
+  function loadAnalysisParams() {
+    var raw;
+    try { raw = window.localStorage.getItem(ANALYSIS_STORE_KEY); }
+    catch (e) { return; }
+    if (!raw) { return; }
+    var saved;
+    try { saved = JSON.parse(raw); }
+    catch (e) { return; }
+    if (!saved || typeof saved !== "object") { return; }
+
+    function pickArray(value, defs) {
+      if (!Array.isArray(value)) { return null; }
+      var ids = defs.map(function (d) { return d.id; });
+      var out = value.filter(function (v) { return ids.indexOf(v) >= 0; });
+      return out.length === value.length ? out : null;
+    }
+
+    var periods = pickArray(saved.periods, PERIODS);
+    if (periods) { analysisState.periods = periods; }
+    var sources = pickArray(saved.sources, SOURCES);
+    if (sources) { analysisState.sources = sources; }
+    // "none" (平铺) is stored as an empty aggregation list, never as an id.
+    var aggs = pickArray(saved.aggregations, AGGS.filter(function (d) { return d.id !== "none"; }));
+    if (aggs) { analysisState.aggregations = aggs; }
+    if (typeof saved.cross === "boolean") { analysisState.cross = saved.cross; }
+    if (typeof saved.fit === "boolean") { analysisState.fit = saved.fit; }
+    if (typeof saved.refLines === "boolean") { analysisState.refLines = saved.refLines; }
+    if (typeof saved.degree === "number" && saved.degree >= 0 && saved.degree <= 6) {
+      analysisState.degree = Math.floor(saved.degree);
+    }
+    if (saved.colors && typeof saved.colors === "object") {
+      ["sys", "dia", "hr"].forEach(function (key) {
+        var c = saved.colors[key];
+        if (typeof c === "string" && /^#[0-9a-fA-F]{6}$/.test(c)) {
+          analysisState.colors[key] = c;
+        }
+      });
+    }
+  }
+
+  function saveAnalysisParams() {
+    try {
+      window.localStorage.setItem(ANALYSIS_STORE_KEY, JSON.stringify({
+        periods: analysisState.periods,
+        sources: analysisState.sources,
+        aggregations: analysisState.aggregations,
+        cross: analysisState.cross,
+        fit: analysisState.fit,
+        degree: analysisState.degree,
+        refLines: analysisState.refLines,
+        colors: analysisState.colors
+      }));
+    } catch (e) { /* storage unavailable: parameters still work this session */ }
+  }
+
+  loadAnalysisParams();
+
   function chips(defs, selected, cls) {
     return defs.map(function (d) {
       var on = selected.indexOf(d.id) >= 0;
@@ -303,7 +365,7 @@
       '<div class="group-title">数据源</div><div class="chips" id="f-sources">' +
       chips(SOURCES, analysisState.sources, "c-source") + '</div>' +
       '<div class="group-title">聚合方式</div><div class="chips" id="f-aggs">' +
-      radioChips(AGGS, analysisState.aggregations[0] || "mean", "c-agg") + '</div>' +
+      radioChips(AGGS, analysisState.aggregations[0] || "none", "c-agg") + '</div>' +
       '<div class="group-title">视图</div><div class="chips">' +
       '<label class="chip"><input type="checkbox" class="round" id="f-cross" ' +
       (analysisState.cross ? "checked" : "") + '> 交叉组合</label>' +
@@ -340,6 +402,7 @@
         // Reference lines are a display overlay; no need to refetch the data.
         if (cb.id === "f-ref") {
           analysisState.refLines = cb.checked;
+          saveAnalysisParams();
           rerender();
           return;
         }
@@ -348,6 +411,7 @@
     });
     el.querySelector("#f-degree").addEventListener("change", function () {
       analysisState.degree = parseDegree(this.value);
+      saveAnalysisParams();
       rerender();
     });
     el.querySelectorAll(".color-btn").forEach(function (btn) {
@@ -394,6 +458,7 @@
         analysisState.colors[metric] = t.dataset.color;
         var dot = el.querySelector(".color-dot[data-dot='" + metric + "']");
         if (dot) { dot.style.background = t.dataset.color; }
+        saveAnalysisParams();
         close();
         rerender();
       } else if (t.classList.contains("close")) {
@@ -419,6 +484,7 @@
     analysisState.fit = el.querySelector("#f-fit").checked;
     analysisState.degree = parseDegree(el.querySelector("#f-degree").value);
     analysisState.refLines = el.querySelector("#f-ref").checked;
+    saveAnalysisParams();
     runAnalysis(el);
   }
 
