@@ -36,14 +36,26 @@
     }).then(function (r) { return r.json(); });
   }
 
-  // Legacy fitting (flat / cross): fitted values at the measured x positions.
-  function applyFits(seriesList, degree) {
+  // Fitting for flat / cross views. With `days` the polynomial is evaluated on
+  // every calendar day of the axis, so the curve reaches the plot edges instead
+  // of stopping at the last measured point.
+  function applyFits(seriesList, degree, days) {
+    var evalXs = (days && days.length) ? days.map(function (d) { return d.x; }) : null;
     var tasks = seriesList.map(function (s) {
       var xs = s.points.map(function (p) { return p.x; });
       var ys = s.points.map(function (p) { return p.y; });
-      if (xs.length < 2) { s.__fit = []; return Promise.resolve(); }
-      return fitRequest(xs, ys, degree).then(function (j) {
-        s.__fit = j.fitted || [];
+      s.__fit = [];
+      s.__fitAll = null;
+      s.__fitAllDays = null;
+      if (xs.length < 2) { return Promise.resolve(); }
+      return fitRequest(xs, ys, degree, evalXs).then(function (j) {
+        var fitted = j.fitted || [];
+        if (evalXs) {
+          s.__fitAll = fitted;
+          s.__fitAllDays = days;
+        } else {
+          s.__fit = fitted;
+        }
       }).catch(function () { s.__fit = []; });
     });
     return Promise.all(tasks);
@@ -206,6 +218,19 @@
           lineStyle: { color: color, width: 2.2, opacity: 0.5 },
           data: def.__all.map(function (p, i) {
             return dataItem({ x: p.x, y: def.__fitAll[i], date: p.date }, false, true);
+          })
+        });
+      } else if (def.__fitAll && def.__fitAllDays &&
+                 def.__fitAll.length === def.__fitAllDays.length) {
+        out.push({
+          name: def.name + "（拟合）",
+          type: "line",
+          yAxisIndex: yAxisIndex,
+          symbol: "none",
+          smooth: true,
+          lineStyle: { color: color, width: 2.2, opacity: 0.5 },
+          data: def.__fitAllDays.map(function (d, i) {
+            return dataItem({ x: d.x, y: def.__fitAll[i], date: d.date }, false, true);
           })
         });
       } else if (def.__fit && def.points.length && def.__fit.length === def.points.length) {
@@ -478,7 +503,7 @@
         attachMarks(s.series, s.reference_lines, showRef);
         all = all.concat(s.series);
       });
-      var crossReady = showFit ? applyFits(all, degree) : Promise.resolve();
+      var crossReady = showFit ? applyFits(all, degree, result.days) : Promise.resolve();
       return crossReady.then(function () {
         renderCross(container, result, showFit, opts.onPointClick);
       });
@@ -490,7 +515,7 @@
       });
     }
     attachMarks(result.series, result.reference_lines, showRef);
-    var flatReady = showFit ? applyFits(result.series || [], degree) : Promise.resolve();
+    var flatReady = showFit ? applyFits(result.series || [], degree, result.days) : Promise.resolve();
     return flatReady.then(function () {
       renderSingle(container, result, showFit, opts.onPointClick);
     });

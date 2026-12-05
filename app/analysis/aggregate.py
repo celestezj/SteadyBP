@@ -4,7 +4,8 @@ Nothing here is persisted: sessions, period labels, aggregations, gaps and
 fits are recomputed on every request from the source event log + caliber config.
 """
 
-from datetime import datetime
+import math
+from datetime import datetime, timedelta
 
 from .timeperiod import (
     PERIOD_ORDER,
@@ -317,6 +318,13 @@ def build_cross(sessions_map, days, day0, periods, sources, aggs, config):
     }
 
 
+def _plot_xs(result):
+    if result.get("mode") == "cross":
+        return [p["x"] for sub in result.get("subplots", [])
+                for s in sub["series"] for p in s["points"]]
+    return [p["x"] for s in result.get("series", []) for p in s["points"]]
+
+
 def analyze(events, params, config):
     start_hour = config["cluster"]["bio_day_start_hour"]
     readings = load_readings(events, start_hour)
@@ -334,12 +342,29 @@ def analyze(events, params, config):
     sources = params.get("sources") or []
     aggs = params.get("aggregations") or []
 
-    if params.get("cross"):
-        result = build_cross(sessions_map, days, day0, periods, sources, aggs, config)
-    elif aggs:
-        result = build_aggregate(sessions_map, days, day0, periods, sources, aggs[0], config)
-    else:
-        result = build_flat(sessions_map, days, day0, periods, sources, config)
+    def build(d0, ds):
+        if params.get("cross"):
+            return build_cross(sessions_map, ds, d0, periods, sources, aggs, config)
+        if aggs:
+            return build_aggregate(sessions_map, ds, d0, periods, sources, aggs[0], config)
+        return build_flat(sessions_map, ds, d0, periods, sources, config)
+
+    result = build(day0, days)
+
+    # Trim the x-axis to the selected data. The raw log can run for months
+    # beyond the last day a narrow selection covers (e.g. only "早" selected
+    # while "中" readings continue later); a shared axis over the unselected
+    # span leaves a long empty tail and lets fits stop well before the axis
+    # ends. The whole `days` list feeds tooltips and gap marks, so rebuild once
+    # against the trimmed window.
+    xs = _plot_xs(result)
+    if xs and day0 is not None:
+        lo = int(math.floor(min(xs)))
+        hi = int(math.ceil(max(xs)))
+        if lo > 0 or hi < (last_day - day0).days:
+            day0 = day0 + timedelta(days=lo)
+            days = day_list(day0, day0 + timedelta(days=hi - lo))
+            result = build(day0, days)
 
     result["merged_days"] = sorted(
         d.isoformat() for d, flag in merged_days.items() if flag)

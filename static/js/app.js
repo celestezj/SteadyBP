@@ -338,13 +338,33 @@
     runAnalysis(el);
   }
 
+  // Spell out every dimension and its choices: "至少选择一项" alone leaves the
+  // user guessing which knob is empty and what it can be set to.
+  function crossHint() {
+    var dims = [
+      { name: "时段", all: PERIODS, chosen: analysisState.periods },
+      { name: "数据源", all: SOURCES, chosen: analysisState.sources },
+      { name: "聚合方式", all: AGGS.filter(function (d) { return d.id !== "none"; }),
+        chosen: analysisState.aggregations }
+    ];
+    var rows = dims.map(function (d) {
+      var labels = d.all.map(function (o) { return o.label; }).join(" / ");
+      var note = d.name === "聚合方式" ? "（平铺不适用于交叉组合模式）" : "";
+      return "<li>" + d.name + "：" + labels + note + "</li>";
+    });
+    var empty = dims.filter(function (d) { return !d.chosen.length; })
+      .map(function (d) { return d.name; });
+    return "<div class='card muted'><p>交叉模式下每个维度至少选择一项：</p><ul>" +
+      rows.join("") + "</ul>" +
+      (empty.length ? "<p>当前未选：" + empty.join("、") + "</p>" : "") + "</div>";
+  }
+
   function runAnalysis(el) {
     var seq = ++analysisSeq;
     if (analysisState.cross &&
         (!analysisState.periods.length || !analysisState.sources.length || !analysisState.aggregations.length)) {
       analysisState.result = null;
-      el.querySelector("#analysis-chart").innerHTML =
-        "<div class='card muted'>交叉模式下每个维度至少选择一项。</div>";
+      el.querySelector("#analysis-chart").innerHTML = crossHint();
       return;
     }
     var params = {
@@ -481,6 +501,20 @@
       });
     });
   }
+
+  // Clicks outside the chart (and outside the detail panel itself) dismiss the
+  // drilldown; a node click stays inside the chart and is unaffected.
+  document.addEventListener("click", function (ev) {
+    if (activeId !== "analysis") { return; }
+    var el = viewEls["analysis"];
+    if (!el) { return; }
+    var chart = el.querySelector("#analysis-chart");
+    var drill = el.querySelector("#analysis-drill");
+    if ((chart && chart.contains(ev.target)) || (drill && drill.contains(ev.target))) {
+      return;
+    }
+    if (drill) { drill.innerHTML = ""; }
+  });
 
   // ---------------- init ----------------
   apiGet("/api/modules").then(function (res) {
