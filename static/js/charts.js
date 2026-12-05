@@ -462,6 +462,40 @@
     return chart;
   }
 
+  // Double-clicking a subplot opens it in an 80% viewport overlay; clicking
+  // the backdrop (the remaining area) closes it. The enlarged chart is a
+  // separate ECharts instance, so the subplot grid underneath is untouched.
+  function openZoom(sub, result, showFit, colors) {
+    if (document.querySelector(".chart-zoom-mask")) { return; }
+    var mask = document.createElement("div");
+    mask.className = "chart-zoom-mask";
+    var panel = document.createElement("div");
+    panel.className = "chart-zoom";
+    var title = document.createElement("h3");
+    title.textContent = sub.title;
+    var box = document.createElement("div");
+    box.className = "chart-box";
+    panel.appendChild(title);
+    panel.appendChild(box);
+    mask.appendChild(panel);
+    document.body.appendChild(mask);
+
+    var chart = echarts.init(box);
+    chart.setOption(buildOption(sub.series, sub.yAxes, sub.days || result.days,
+                                showFit, colors), true);
+
+    var onResize = function () { chart.resize(); };
+    window.addEventListener("resize", onResize);
+    function close() {
+      window.removeEventListener("resize", onResize);
+      chart.dispose();
+      if (mask.parentNode) { mask.parentNode.removeChild(mask); }
+    }
+    mask.addEventListener("click", function (ev) {
+      if (ev.target === mask) { close(); }
+    });
+  }
+
   function renderCross(container, result, showFit, onPointClick, colors) {
     container.innerHTML = "";
     var grid = document.createElement("div");
@@ -481,6 +515,10 @@
       chart.setOption(buildOption(sub.series, sub.yAxes, sub.days || result.days,
                                   showFit, colors), true);
       bindClick(chart, result, onPointClick);
+      wrap.addEventListener("dblclick", function (ev) {
+        ev.preventDefault();
+        openZoom(sub, result, showFit, colors);
+      });
     });
   }
 
