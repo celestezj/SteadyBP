@@ -311,6 +311,9 @@
       '<input type="checkbox" class="round" id="f-fit" ' +
       (analysisState.fit ? "checked" : "") + '> 拟合曲线</label>' +
       '</div>' +
+      '<label class="field" style="margin-top:12px">拟合阶数' +
+      '<input id="f-degree" type="number" min="0" max="6" value="' +
+      analysisState.degree + '" style="width:70px"></label>' +
       '<div class="group-title">参考线</div><div class="chips">' +
       '<label class="chip" title="绿线：健康边界 130/80；红线：危险阈值 140/90；黄色带：130~140 / 80~90 缓冲区">' +
       '<input type="checkbox" class="round" id="f-ref" ' +
@@ -326,9 +329,6 @@
           "'>设置颜色</button></div>";
       }).join("") +
       '</div>' +
-      '<label class="field" style="margin-top:12px">拟合阶数' +
-      '<input id="f-degree" type="number" min="0" max="6" value="' +
-      analysisState.degree + '" style="width:70px"></label>' +
       '</aside>' +
       '<div class="analysis-main">' +
       '<div id="analysis-chart"></div>' +
