@@ -214,6 +214,38 @@ def test_conflict_resolution_invalid_value(tmpdir):
     assert result["bad"] == ["dup"]
 
 
+def test_web_url_conversions():
+    assert sync_logic.web_url("git@github.com:me/steady.git") == \
+        "https://github.com/me/steady"
+    assert sync_logic.web_url("ssh://git@github.com/me/steady.git") == \
+        "https://github.com/me/steady"
+    assert sync_logic.web_url("https://github.com/me/steady.git") == \
+        "https://github.com/me/steady"
+    assert sync_logic.web_url("http://example.com/me/repo") == \
+        "http://example.com/me/repo"
+    # non-web remotes and hostile schemes never become links
+    assert sync_logic.web_url("/srv/git/repo.git") is None
+    assert sync_logic.web_url("javascript:alert(1)") is None
+    assert sync_logic.web_url(None) is None
+
+
+def test_remote_url_reads_origin(tmpdir):
+    repo = str(tmpdir.join("repo"))
+    os.makedirs(repo)
+    _git(["init"], repo)
+    _git(["remote", "add", "origin", "git@github.com:me/steady.git"], repo)
+    assert sync_logic.remote_url(repo) == "git@github.com:me/steady.git"
+    assert sync_logic.web_url(sync_logic.remote_url(repo)) == \
+        "https://github.com/me/steady"
+
+
+def test_remote_url_without_remote(tmpdir):
+    repo = str(tmpdir.join("repo"))
+    os.makedirs(repo)
+    _git(["init"], repo)
+    assert sync_logic.remote_url(repo) is None
+
+
 def test_token_scrubbed(monkeypatch):
     monkeypatch.setenv("STEADYBP_GIT_TOKEN", "secret-token-xyz")
     from app.modules.sync.sync import _scrub

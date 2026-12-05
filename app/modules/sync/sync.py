@@ -29,6 +29,48 @@ def _git(args, cwd):
     )
 
 
+def remote_url(repo, name="origin"):
+    """Return the configured remote URL (falls back to the first remote)."""
+    res = _git(["remote"], repo)
+    if res.returncode != 0:
+        return None
+    names = [n for n in res.stdout.split() if n]
+    if not names:
+        return None
+    if name not in names:
+        name = names[0]
+    got = _git(["remote", "get-url", name], repo)
+    if got.returncode != 0:
+        return None
+    url = got.stdout.strip()
+    return url or None
+
+
+def web_url(url):
+    """Best-effort browsable https link for common git remote forms.
+
+    Only http(s) results are returned so the frontend never renders an
+    arbitrary scheme (e.g. ``javascript:``) as a link.
+    """
+    if not url:
+        return None
+    url = url.strip()
+    if url.startswith("git@") and ":" in url:
+        host, path = url[4:].split(":", 1)
+        url = "https://%s/%s" % (host, path)
+    elif url.startswith("ssh://"):
+        rest = url[len("ssh://"):]
+        if "@" in rest:
+            rest = rest.split("@", 1)[1]
+        host, _, path = rest.partition("/")
+        url = "https://%s/%s" % (host.split(":")[0], path)
+    if url.startswith("http://") or url.startswith("https://"):
+        if url.endswith(".git"):
+            url = url[:-4]
+        return url
+    return None
+
+
 def preconditions(repo, relpath=None):
     checks = []
     ok = True

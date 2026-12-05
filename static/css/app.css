@@ -35,6 +35,14 @@ body {
 .nav button:hover { background: #2a3b4d; }
 .nav button.active { background: #3a8ee6; color: #fff; }
 .views { padding: 22px; max-width: 1200px; margin: 0 auto; }
+.site-footer {
+  max-width: 1200px; margin: 0 auto; padding: 10px 22px 26px;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
+  gap: 6px; font-size: 12px; color: #8a99a8;
+}
+.site-footer a { color: #5b86b3; text-decoration: none; }
+.site-footer a:hover { text-decoration: underline; }
+.site-footer .sep { color: #c3ccd5; }
 .view { display: none; }
 .view.active { display: block; }
 .card {
@@ -114,6 +122,8 @@ button.ghost { background: #fff; color: #3a8ee6; border: 1px solid #3a8ee6; bord
 .checkitem.done { color: #1a9850; }
 .recent-item .del-btn { margin-left: auto; padding: 2px 10px; font-size: 12px; color: #c0392b; background: #fff; border: 1px solid #f0d0cb; border-radius: 6px; cursor: pointer; flex: 0 0 auto; }
 .recent-item .del-btn:hover { background: #fff5f4; }
+.sync-remote-link { margin-left: 10px; font-size: 13px; font-weight: 400; color: #2e86de; text-decoration: none; vertical-align: middle; }
+.sync-remote-link:hover { text-decoration: underline; }
 .conflicts { margin: 10px 0; }
 .conflict-row { border: 1px solid #f0d0cb; border-radius: 8px; padding: 10px 14px; margin-bottom: 10px; background: #fffafa; }
 .conflict-row h4 { margin: 0 0 8px; font-size: 13px; color: #a94442; }

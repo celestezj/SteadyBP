@@ -22,6 +22,9 @@ DEFAULT_CONFIG = {
     },
     "reference_lines": {"sys": [130, 140], "dia": [80, 90]},
     "targets": {"waist_lt": 90, "waist_goal": 85, "weight_drop": 2.0},
+    # Browsable address of the data repo, shown as a link on the sync page.
+    # The git remote is only a fallback when this is missing.
+    "sync": {"repo_url": "https://github.com/celestezj/SteadyBP-data"},
 }
 
 

@@ -107,6 +107,26 @@ def test_api_rejects_invalid_values(tmpdir):
     assert client.get("/api/log").get_json()["events"] == []
 
 
+def test_index_footer(tmpdir):
+    app = create_app(log_path=str(tmpdir.join("bp-log.jsonl")))
+    client = app.test_client()
+    html = client.get("/").get_data(as_text=True)
+    assert "by muggledy" in html
+    assert 'href="https://github.com/celestezj/SteadyBP"' in html
+    assert "项目主页" in html
+    assert "SteadyBP-data" not in html
+
+
+def test_sync_status_links_configured_data_repo(tmpdir):
+    app = create_app(log_path=str(tmpdir.join("bp-log.jsonl")))
+    client = app.test_client()
+    resp = client.get("/api/sync/status")
+    assert resp.status_code == 200
+    remote = resp.get_json()["remote"]
+    # Config wins over the checkout's git remote (which points at the code repo).
+    assert remote["web_url"] == "https://github.com/celestezj/SteadyBP-data"
+
+
 def test_api_body_analysis(tmpdir):
     app = create_app(log_path=str(tmpdir.join("bp-log.jsonl")))
     client = app.test_client()

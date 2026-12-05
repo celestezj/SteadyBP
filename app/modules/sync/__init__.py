@@ -31,8 +31,16 @@ def _relpath():
 
 @bp.route("/api/sync/status", methods=["GET"])
 def status():
-    ok, checks = sync_logic.preconditions(_repo_path(), _relpath())
-    return jsonify({"ok": ok, "checks": checks})
+    repo = _repo_path()
+    ok, checks = sync_logic.preconditions(repo, _relpath())
+    # The config names the data repo explicitly; the git remote is only a
+    # fallback because this checkout may point at the code repo instead.
+    config = current_app.extensions["store"].config()
+    url = (config.get("sync") or {}).get("repo_url")
+    if not sync_logic.web_url(url):
+        url = sync_logic.remote_url(repo)
+    remote = {"url": url, "web_url": sync_logic.web_url(url)} if url else None
+    return jsonify({"ok": ok, "checks": checks, "remote": remote})
 
 
 @bp.route("/api/sync", methods=["POST"])

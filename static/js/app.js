@@ -758,7 +758,8 @@
 
   function renderSync(el) {
     el.innerHTML =
-      '<div class="card"><h2>同步</h2><div id="sync-status" class="muted">检查前置条件…</div>' +
+      '<div class="card"><h2>同步<span id="sync-repo-link"></span></h2>' +
+      '<div id="sync-status" class="muted">检查前置条件…</div>' +
       '<div class="row" style="margin-top:12px"><button class="primary" id="sync-run">同步</button></div>' +
       '<div id="sync-result" style="margin-top:12px"></div></div>';
     apiGet("/api/sync/status").then(function (res) {
@@ -767,6 +768,14 @@
         return "<div class='checkitem " + (c.ok ? "done" : "") + "'>" + (c.ok ? "✓ " : "✗ ") +
           escapeHtml(c.message) + "</div>";
       }).join("");
+      // Repository link sits beside the "同步" heading; the raw URL is never
+      // printed, only used as the href.
+      var remote = res.data.remote || {};
+      var link = el.querySelector("#sync-repo-link");
+      if (link && remote.web_url && /^https?:\/\//i.test(remote.web_url)) {
+        link.innerHTML = "<a class='sync-remote-link' href='" + escapeHtml(remote.web_url) +
+          "' target='_blank' rel='noopener noreferrer'>打开数据同步仓库</a>";
+      }
     });
     el.querySelector("#sync-run").addEventListener("click", function () {
       toast("同步中…");

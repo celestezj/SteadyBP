@@ -1,3 +1,4 @@
+import datetime
 import os
 
 from flask import Flask, jsonify, render_template
@@ -58,7 +59,7 @@ def create_app(log_path=None, config_path=None):
 
     @app.route("/")
     def index():
-        return render_template("index.html")
+        return render_template("index.html", year=datetime.date.today().year)
 
     @app.route("/api/modules")
     def modules():
