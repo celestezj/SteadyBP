@@ -502,15 +502,17 @@
     });
   }
 
-  // Clicks outside the chart (and outside the detail panel itself) dismiss the
-  // drilldown; a node click stays inside the chart and is unaffected.
+  // Only a real plot (.chart-box holds the canvas) keeps the drilldown; empty
+  // grid cells in the cross layout are not charts, so clicking them dismisses.
   document.addEventListener("click", function (ev) {
     if (activeId !== "analysis") { return; }
     var el = viewEls["analysis"];
     if (!el) { return; }
     var chart = el.querySelector("#analysis-chart");
     var drill = el.querySelector("#analysis-drill");
-    if ((chart && chart.contains(ev.target)) || (drill && drill.contains(ev.target))) {
+    var box = ev.target.closest ? ev.target.closest(".chart-box") : null;
+    if ((box && chart && chart.contains(box)) ||
+        (drill && drill.contains(ev.target))) {
       return;
     }
     if (drill) { drill.innerHTML = ""; }
