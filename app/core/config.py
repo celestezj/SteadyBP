@@ -4,8 +4,9 @@
 boundaries, reference lines, targets). It is versioned with the private data
 repo, so every device analyses the log with the same parameters.
 
-``config.json`` at the project root holds only the sync remote, which is
-device-independent metadata and is tracked by the code repo.
+``config.json`` at the project root holds device-independent metadata tracked
+by the code repo: the sync remote and the check-in item registry (every item
+ever used, with stable ids and a deleted flag).
 """
 
 import copy

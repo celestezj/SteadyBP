@@ -40,6 +40,8 @@ def create_app(log_path=None, config_path=None, sync_config_path=None):
     app.config["LOG_PATH"] = log_path or paths.LOG_PATH
     app.config["CONFIG_PATH"] = config_path or paths.CONFIG_PATH
     app.config["SYNC_CONFIG_PATH"] = sync_config_path or paths.SYNC_CONFIG_PATH
+    # Same tracked file: it holds the sync remote and the check-in registry.
+    app.config["PROJECT_CONFIG_PATH"] = app.config["SYNC_CONFIG_PATH"]
     app.config["PROJECT_ROOT"] = paths.PROJECT_ROOT
     # Local app: always revalidate static assets so JS/CSS edits show up.
     app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0

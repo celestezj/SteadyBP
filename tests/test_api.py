@@ -13,9 +13,17 @@ def _post(client, path, payload):
     return client.post(path, data=json.dumps(payload), content_type="application/json")
 
 
+def _group_ids(status):
+    out = []
+    for group in status["groups"].values():
+        out.extend(it["id"] for it in group)
+    return out
+
+
 def test_api_flow(tmpdir):
     log_path = str(tmpdir.join("bp-log.jsonl"))
-    app = create_app(log_path=log_path)
+    app = create_app(log_path=log_path,
+                     sync_config_path=str(tmpdir.join("config.json")))
     client = app.test_client()
 
     resp = _post(client, "/api/readings",
@@ -55,7 +63,8 @@ def test_api_flow(tmpdir):
 
 
 def test_checkin_toggle_uses_server_time(tmpdir, monkeypatch):
-    app = create_app(log_path=str(tmpdir.join("bp-log.jsonl")))
+    app = create_app(log_path=str(tmpdir.join("bp-log.jsonl")),
+                     sync_config_path=str(tmpdir.join("config.json")))
     client = app.test_client()
     import app.modules.checkin as checkin_api
 
@@ -72,6 +81,7 @@ def test_checkin_toggle_uses_server_time(tmpdir, monkeypatch):
     assert resp.status_code == 201
     body = resp.get_json()
     assert body["event"]["ts"] == "2026-03-05T23:30:00"
+    assert "aerobic30" in body["event"]["items"]
     assert body["status"]["date"] == "2026-03-05"
     assert body["status"]["done"] == ["aerobic30"]
     assert client.get("/api/log").get_json()["events"][0]["ts"] == \
@@ -92,7 +102,9 @@ def test_checkin_toggle_uses_server_time(tmpdir, monkeypatch):
 
 
 def test_checkin_item_crud(tmpdir):
-    app = create_app(log_path=str(tmpdir.join("bp-log.jsonl")))
+    cfg_path = str(tmpdir.join("config.json"))
+    app = create_app(log_path=str(tmpdir.join("bp-log.jsonl")),
+                     sync_config_path=cfg_path)
     client = app.test_client()
 
     groups = client.get("/api/checkin/items").get_json()["items"]
@@ -101,31 +113,77 @@ def test_checkin_item_crud(tmpdir):
     resp = _post(client, "/api/checkin/items", {"group": "must", "label": "  新项目  "})
     assert resp.status_code == 201
     body = resp.get_json()
-    event = body["event"]
-    item_id = event["item_id"]
-    assert event["type"] == "checkin_item" and event["op"] == "add"
-    assert event["label"] == "新项目"
+    item = body["item"]
+    item_id = item["id"]
+    assert item["label"] == "新项目" and item["deleted"] is False
     assert item_id.startswith("custom-")
     assert any(it["id"] == item_id for it in body["items"]["must"])
-    raw = client.get("/api/log").get_json()["events"]
-    assert [e["type"] for e in raw] == ["checkin_item"]
+    # The catalog lives in the tracked config, not in the event log.
+    assert client.get("/api/log").get_json()["events"] == []
+    with open(cfg_path, encoding="utf-8") as fh:
+        saved = json.load(fh)["checkin_items"]
+    assert any(e["id"] == item_id and e["deleted"] is False for e in saved)
 
     resp = _post(client, "/api/checkin/toggle", {"item": item_id, "done": True})
     assert resp.status_code == 201
+    assert item_id in resp.get_json()["event"]["items"]
     assert client.get("/api/checkin").get_json()["status"]["done"] == [item_id]
 
     resp = client.delete("/api/checkin/items/" + item_id)
     assert resp.status_code == 201
-    assert resp.get_json()["event"]["op"] == "remove"
+    assert resp.get_json()["item"]["deleted"] is True
     assert all(it["id"] != item_id for it in resp.get_json()["items"]["must"])
-    # A removed item disappears from the status snapshot too.
-    assert client.get("/api/checkin").get_json()["status"]["done"] == []
+    # The entry is kept (with its label) so history can still be rendered.
+    with open(cfg_path, encoding="utf-8") as fh:
+        saved = json.load(fh)["checkin_items"]
+    kept = next(e for e in saved if e["id"] == item_id)
+    assert kept["deleted"] is True and kept["label"] == "新项目"
+
+    status = client.get("/api/checkin").get_json()["status"]
+    assert status["done"] == []
+    assert item_id not in _group_ids(status)
     assert _post(client, "/api/checkin/toggle",
                  {"item": item_id, "done": True}).status_code == 400
+    assert client.delete("/api/checkin/items/" + item_id).status_code == 404
+
+    # A re-added item gets a brand-new id; deleted ids are never recycled.
+    again = _post(client, "/api/checkin/items",
+                  {"group": "must", "label": "新项目"}).get_json()["item"]
+    assert again["id"] != item_id
+
+
+def test_checkin_history_keeps_removed_and_excludes_later_items(tmpdir):
+    cfg_path = str(tmpdir.join("config.json"))
+    app = create_app(log_path=str(tmpdir.join("bp-log.jsonl")),
+                     sync_config_path=cfg_path)
+    client = app.test_client()
+
+    item_id = _post(client, "/api/checkin/items",
+                    {"group": "must", "label": "历史项"}).get_json()["item"]["id"]
+    toggle = _post(client, "/api/checkin/toggle",
+                   {"item": item_id, "done": True}).get_json()
+    today = toggle["status"]["date"]
+
+    client.delete("/api/checkin/items/" + item_id)
+    later = _post(client, "/api/checkin/items",
+                  {"group": "bonus", "label": "后来新增"}).get_json()["item"]["id"]
+
+    live = client.get("/api/checkin").get_json()["status"]
+    assert item_id not in _group_ids(live)
+    assert later in _group_ids(live)
+
+    detail = client.get("/api/checkin?date=" + today).get_json()["status"]
+    labels = {it["id"]: it["label"]
+              for group in detail["groups"].values() for it in group}
+    assert labels.get(item_id) == "历史项"
+    assert item_id in detail["done"]
+    assert later not in labels
 
 
 def test_checkin_item_validation(tmpdir):
-    app = create_app(log_path=str(tmpdir.join("bp-log.jsonl")))
+    cfg_path = str(tmpdir.join("config.json"))
+    app = create_app(log_path=str(tmpdir.join("bp-log.jsonl")),
+                     sync_config_path=cfg_path)
     client = app.test_client()
 
     assert _post(client, "/api/checkin/items",
@@ -145,6 +203,7 @@ def test_checkin_item_validation(tmpdir):
     assert _post(client, "/api/checkin/toggle",
                  {"item": "unknown", "done": True}).status_code == 400
     assert client.get("/api/log").get_json()["events"] == []
+    assert not os.path.exists(cfg_path)
 
 
 def test_checkin_writes_rejected_when_readonly(tmpdir):
@@ -152,7 +211,8 @@ def test_checkin_writes_rejected_when_readonly(tmpdir):
     log_path.write(
         '{"schema": 2, "id": "future", "ts": "2026-03-05T12:00:00", '
         '"type": "habit", "done": []}\n')
-    app = create_app(log_path=str(log_path))
+    cfg_path = str(tmpdir.join("config.json"))
+    app = create_app(log_path=str(log_path), sync_config_path=cfg_path)
     client = app.test_client()
 
     assert _post(client, "/api/checkin/toggle",
@@ -160,10 +220,12 @@ def test_checkin_writes_rejected_when_readonly(tmpdir):
     assert _post(client, "/api/checkin/items",
                  {"group": "must", "label": "x"}).status_code == 409
     assert client.delete("/api/checkin/items/aerobic30").status_code == 409
+    assert not os.path.exists(cfg_path)
 
 
 def test_checkin_calendar(tmpdir):
-    app = create_app(log_path=str(tmpdir.join("bp-log.jsonl")))
+    app = create_app(log_path=str(tmpdir.join("bp-log.jsonl")),
+                     sync_config_path=str(tmpdir.join("config.json")))
     client = app.test_client()
 
     resp = client.get("/api/checkin/calendar?month=2026-03")

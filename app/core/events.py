@@ -1,9 +1,11 @@
 """Event construction and validation for the raw event log.
 
 Five event types are defined: ``reading`` (single blood-pressure measurement),
-``habit`` (a day's check-in completion set), ``checkin_item`` (add/remove a
-check-in item), ``body`` (weight / waist) and ``retract`` (tombstone naming
-the ``id`` of an event to hide). Only raw facts are stored; no derived values.
+``habit`` (a day's check-in snapshot: ``items`` catalog ids plus the ``done``
+subset), ``checkin_item`` (legacy add/remove of a check-in item, still read
+to reconstruct pre-snapshot days), ``body`` (weight / waist) and ``retract``
+(tombstone naming the ``id`` of an event to hide). Only raw facts are stored;
+no derived values.
 """
 
 import math
@@ -116,11 +118,22 @@ def make_reading(arm, sys, dia, hr=None, ts=None, event_id=None):
     return ev
 
 
-def make_habit(done, ts=None, event_id=None):
+def make_habit(done, items=None, ts=None, event_id=None):
+    """``items`` is the full catalog snapshot for the day (ids, in order)."""
     if done is None:
         raise ValueError("habit requires a 'done' collection")
     ev = _base_event("habit", ts, event_id)
     ev["done"] = sorted(set(done))
+    if items is not None:
+        ordered = []
+        seen = set()
+        for item_id in items:
+            if not isinstance(item_id, str) or not item_id:
+                raise ValueError("habit.items must contain non-empty strings")
+            if item_id not in seen:
+                seen.add(item_id)
+                ordered.append(item_id)
+        ev["items"] = ordered
     return ev
 
 
@@ -202,6 +215,13 @@ def validate_event(ev):
     elif etype == "habit":
         if not isinstance(ev.get("done"), list):
             raise ValueError("habit.done must be a list")
+        if "items" in ev:
+            if not isinstance(ev.get("items"), list):
+                raise ValueError("habit.items must be a list")
+            for item_id in ev["items"]:
+                if not isinstance(item_id, str) or not item_id:
+                    raise ValueError(
+                        "habit.items must contain non-empty strings")
     elif etype == "checkin_item":
         op = ev.get("op")
         if op not in ("add", "remove"):

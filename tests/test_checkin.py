@@ -1,105 +1,130 @@
+import json
 from datetime import date
 
 import pytest
 
-from app.modules.checkin import checkin
-from app.core.events import make_habit, make_checkin_item
+from app.core.events import make_checkin_item, make_habit
+from app.modules.checkin import checkin, registry
+
+
+def _defaults():
+    return registry.default_registry()
+
+
+def _all_ids(entries):
+    return [e["id"] for e in entries if not e.get("deleted")]
+
+
+def _grouped_ids(status):
+    out = []
+    for group in checkin.GROUPS:
+        out.extend(it["id"] for it in status["groups"][group])
+    return out
 
 
 def _habit_all(day_iso):
     return make_habit(checkin.MUST_IDS, ts=day_iso + "T12:00:00")
 
 
+def test_registry_defaults_when_missing(tmpdir):
+    path = str(tmpdir.join("config.json"))
+    entries = registry.load(path)
+    assert [e["id"] for e in entries] == [e["id"] for e in checkin.CHECKIN_ITEMS]
+    assert all(e["deleted"] is False for e in entries)
+
+
+def test_registry_round_trip_preserves_other_keys(tmpdir):
+    path = str(tmpdir.join("config.json"))
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump({"git_url": "git@example:me/data.git"}, fh)
+
+    entries = registry.load(path)
+    entries[0]["deleted"] = True
+    entries.append({"id": "custom-abc", "label": "新项", "group": "bonus",
+                    "deleted": False})
+    registry.save(path, entries)
+
+    reloaded = registry.load(path)
+    assert reloaded[0]["deleted"] is True
+    assert any(e["id"] == "custom-abc" and not e["deleted"] for e in reloaded)
+    with open(path, encoding="utf-8") as fh:
+        raw = json.load(fh)
+    assert raw["git_url"] == "git@example:me/data.git"
+
+
+def test_registry_skips_malformed_and_duplicate_entries(tmpdir):
+    path = str(tmpdir.join("config.json"))
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump({"checkin_items": [
+            {"id": "keep", "label": "保留", "group": "must", "deleted": False},
+            {"id": "keep", "label": "重复", "group": "bonus", "deleted": False},
+            {"id": "", "label": "空id", "group": "must", "deleted": False},
+            {"id": "bad", "label": "坏组", "group": "nope", "deleted": False},
+        ]}, fh, ensure_ascii=False)
+    entries = registry.load(path)
+    assert [(e["id"], e["label"]) for e in entries] == [("keep", "保留")]
+
+
+def test_new_item_id_never_reuses_a_deleted_id(tmpdir, monkeypatch):
+    class FakeUUID(object):
+        def __init__(self, hexed):
+            self.hex = hexed
+
+    hexes = iter([FakeUUID("aaaaaaaaaaaa"), FakeUUID("bbbbbbbbbbbb")])
+    monkeypatch.setattr(registry.uuid, "uuid4", lambda: next(hexes))
+    entries = [{"id": "custom-aaaaaaaaaaaa", "label": "旧", "group": "must",
+                "deleted": True}]
+    assert registry.new_item_id(entries) == "custom-bbbbbbbbbbbb"
+
+
 def test_streak_accumulates():
-    events = [_habit_all("2026-03-01"), _habit_all("2026-03-02"), _habit_all("2026-03-03")]
-    assert checkin.streak(events, date(2026, 3, 3)) == 3
+    events = [_habit_all("2026-03-01"), _habit_all("2026-03-02"),
+              _habit_all("2026-03-03")]
+    assert checkin.streak(events, date(2026, 3, 3), 5, _defaults()) == 3
 
 
 def test_streak_resets_and_restarts():
-    events = [_habit_all("2026-03-01"), _habit_all("2026-03-02"), _habit_all("2026-03-03")]
-    assert checkin.streak(events, date(2026, 3, 4)) == 0
+    events = [_habit_all("2026-03-01"), _habit_all("2026-03-02"),
+              _habit_all("2026-03-03")]
+    assert checkin.streak(events, date(2026, 3, 4), 5, _defaults()) == 0
     events.append(_habit_all("2026-03-05"))
-    assert checkin.streak(events, date(2026, 3, 5)) == 1
+    assert checkin.streak(events, date(2026, 3, 5), 5, _defaults()) == 1
 
 
-def test_toggle_appends_and_latest_wins():
+def test_toggle_snapshots_the_whole_catalog():
     ts = "2026-03-05T12:00:00"
+    reg = _defaults()
     events = []
-    ev = checkin.build_toggle_event(events, date(2026, 3, 5), "aerobic30", True, ts=ts)
-    assert ev["type"] == "habit" and "aerobic30" in ev["done"]
+    ev = checkin.build_toggle_event(events, reg, date(2026, 3, 5),
+                                    "aerobic30", True, ts=ts)
+    assert ev["type"] == "habit" and ev["done"] == ["aerobic30"]
+    assert ev["items"] == _all_ids(reg)
     events.append(ev)
 
-    ev2 = checkin.build_toggle_event(events, date(2026, 3, 5), "potassium", True, ts=ts)
+    ev2 = checkin.build_toggle_event(events, reg, date(2026, 3, 5),
+                                     "potassium", True, ts=ts)
     assert set(ev2["done"]) == set(["aerobic30", "potassium"])
     events.append(ev2)
 
-    ev3 = checkin.build_toggle_event(events, date(2026, 3, 5), "aerobic30", False, ts=ts)
+    ev3 = checkin.build_toggle_event(events, reg, date(2026, 3, 5),
+                                     "aerobic30", False, ts=ts)
     assert "aerobic30" not in ev3["done"]
     assert "potassium" in ev3["done"]
 
 
-def test_catalog_replays_add_and_remove():
-    events = [
-        make_checkin_item("remove", "aerobic30", ts="2026-03-01T08:00:00"),
-        make_checkin_item("add", "custom-1", label=" 新项 ", group="bonus",
-                          ts="2026-03-01T09:00:00"),
-        make_checkin_item("add", "custom-2", label="周项", group="weekly",
-                          ts="2026-03-01T09:00:00"),
-    ]
-    items = checkin.catalog(events)
-    ids = [it["id"] for it in items]
-    assert "aerobic30" not in ids
-    custom = next(it for it in items if it["id"] == "custom-1")
-    assert custom["label"] == "新项"
-    assert custom["group"] == "bonus" and custom["freq"] == "daily"
-    weekly = next(it for it in items if it["id"] == "custom-2")
-    assert weekly["freq"] == "weekly"
-
-
-def test_catalog_same_ts_later_line_wins():
-    same_ts = "2026-03-01T08:00:00"
-    re_added = [
-        make_checkin_item("remove", "aerobic30", ts=same_ts),
-        make_checkin_item("add", "aerobic30", label="复活", group="bonus", ts=same_ts),
-    ]
-    catalog = {it["id"]: it for it in checkin.catalog(re_added)}
-    assert catalog["aerobic30"]["label"] == "复活"
-
-    removed = [
-        make_checkin_item("add", "custom-x", label="临时", group="bonus", ts=same_ts),
-        make_checkin_item("remove", "custom-x", ts=same_ts),
-    ]
-    assert "custom-x" not in [it["id"] for it in checkin.catalog(removed)]
-
-
-def test_catalog_skips_malformed_changes():
-    events = [
-        {"type": "checkin_item", "ts": "not-a-ts", "op": "remove",
-         "item_id": "aerobic30"},
-        make_checkin_item("add", "custom-bad", label="坏组", group="must",
-                          ts="2026-03-01T08:00:00"),
-    ]
-    events[1]["group"] = "nonsense"
-    ids = [it["id"] for it in checkin.catalog(events)]
-    assert "aerobic30" in ids
-    assert "custom-bad" not in ids
-
-
-def test_achieved_and_streak_follow_catalog():
-    events = [make_checkin_item("remove", "aerobic30",
-                                ts="2026-03-01T08:00:00")]
-    remaining = [it["id"] for it in checkin.catalog(events) if it["group"] == "must"]
-    assert "aerobic30" not in remaining
-    events.append(make_habit(remaining, ts="2026-03-02T22:00:00"))
-    assert checkin.is_achieved(events, date(2026, 3, 2)) is True
-    assert checkin.streak(events, date(2026, 3, 2)) == 1
-
-
-def test_removed_item_cannot_be_toggled():
-    events = [make_checkin_item("remove", "aerobic30",
-                                ts="2026-03-01T08:00:00")]
+def test_deleted_items_are_hidden_and_untoggleable():
+    reg = _defaults()
+    reg[0]["deleted"] = True
     with pytest.raises(ValueError):
-        checkin.build_toggle_event(events, date(2026, 3, 5), "aerobic30", True)
+        checkin.build_toggle_event([], reg, date(2026, 3, 5),
+                                   reg[0]["id"], True)
+    ev = checkin.build_toggle_event([], reg, date(2026, 3, 5),
+                                    "aerobic30", True,
+                                    ts="2026-03-05T12:00:00")
+    assert reg[0]["id"] not in ev["items"]
+    current = checkin.current_status([ev], date(2026, 3, 5), 5, reg)
+    assert reg[0]["id"] not in _grouped_ids(current)
+    assert current["done"] == ["aerobic30"]
 
 
 def test_stale_done_ids_are_filtered():
@@ -107,18 +132,67 @@ def test_stale_done_ids_are_filtered():
         make_habit(["aerobic30", "potassium"], ts="2026-03-05T12:00:00"),
         make_checkin_item("remove", "aerobic30", ts="2026-03-05T13:00:00"),
     ]
-    assert checkin.done_for_day(events, date(2026, 3, 5)) == set(["potassium"])
+    assert checkin.done_for_day(events, date(2026, 3, 5), 5,
+                                _defaults()) == set(["potassium"])
 
-    ev = checkin.build_toggle_event(events, date(2026, 3, 5), "potassium", False)
-    assert ev["done"] == []
+
+def test_history_renders_the_day_catalog_not_the_current_one():
+    reg = _defaults()
+    day1_ids = [reg[0]["id"], reg[1]["id"], reg[4]["id"]]
+    events = [make_habit([day1_ids[0]], items=day1_ids,
+                         ts="2026-03-01T12:00:00")]
+
+    # Later the first item is removed and two new ones are added.
+    reg[0]["deleted"] = True
+    reg.append({"id": "custom-new1", "label": "新一", "group": "bonus",
+                "deleted": False})
+    reg.append({"id": "custom-new2", "label": "新二", "group": "bonus",
+                "deleted": False})
+
+    detail = checkin.day_status(events, date(2026, 3, 1), 5, reg)
+    assert set(_grouped_ids(detail)) == set(day1_ids)
+    labels = {it["id"]: it["label"]
+              for group in detail["groups"].values() for it in group}
+    assert labels[reg[0]["id"]] == checkin.CHECKIN_ITEMS[0]["label"]
+    assert detail["done"] == [day1_ids[0]]
+
+    current = checkin.current_status(events, date(2026, 3, 2), 5, reg)
+    current_ids = _grouped_ids(current)
+    assert reg[0]["id"] not in current_ids
+    assert "custom-new1" in current_ids and "custom-new2" in current_ids
+
+
+def test_legacy_days_replay_catalog_as_of_the_day():
+    reg = _defaults()
+    events = [
+        make_habit(["aerobic30"], ts="2026-03-01T12:00:00"),
+        make_checkin_item("remove", "aerobic30", ts="2026-03-02T12:00:00"),
+        make_habit(["potassium"], ts="2026-03-02T13:00:00"),
+    ]
+    day1 = checkin.day_status(events, date(2026, 3, 1), 5, reg)
+    assert "aerobic30" in _grouped_ids(day1)
+    day2 = checkin.day_status(events, date(2026, 3, 2), 5, reg)
+    assert "aerobic30" not in _grouped_ids(day2)
+    assert day2["done"] == ["potassium"]
+
+
+def test_achievement_and_streak_use_the_day_catalog():
+    reg = _defaults()
+    # That day only the first must item existed, and it was done.
+    events = [make_habit(["bp_am_pm"], items=["bp_am_pm"],
+                         ts="2026-03-02T22:00:00")]
+    assert checkin.is_achieved(events, date(2026, 3, 2), 5, reg) is True
+    assert checkin.streak(events, date(2026, 3, 2), 5, reg) == 1
 
 
 def test_calendar_days_lists_checked_days():
+    reg = _defaults()
     events = [
         make_habit(["aerobic30"], ts="2026-03-02T12:00:00"),
-        make_habit(checkin.MUST_IDS, ts="2026-03-04T12:00:00"),
+        make_habit(checkin.MUST_IDS, items=_all_ids(reg),
+                   ts="2026-03-04T12:00:00"),
     ]
-    by_date = {d["date"]: d for d in checkin.calendar_days(events, 2026, 3)}
+    by_date = {d["date"]: d for d in checkin.calendar_days(events, 2026, 3, 5, reg)}
     assert set(by_date) == set(["2026-03-02", "2026-03-04"])
     assert by_date["2026-03-02"]["done_count"] == 1
     assert by_date["2026-03-02"]["achieved"] is False
@@ -127,7 +201,7 @@ def test_calendar_days_lists_checked_days():
 
 def test_weekly_status_unions_across_week():
     events = [make_habit(["weigh"], ts="2026-03-03T12:00:00")]
-    week = checkin.weekly_status(events, date(2026, 3, 5))
+    week = checkin.weekly_status(events, date(2026, 3, 5), 5, _defaults())
     assert week["week_start"] == "2026-03-02"
     done = {it["id"]: it["done"] for it in week["items"]}
     assert done["weigh"] is True

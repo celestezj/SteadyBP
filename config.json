@@ -1,5 +1,85 @@
 {
   "git_url": "git@celestezj:celestezj/SteadyBP-data.git",
   "branch": "main",
-  "data_path": "bp-log.jsonl"
+  "data_path": "bp-log.jsonl",
+  "checkin_items": [
+    {
+      "id": "bp_am_pm",
+      "label": "早晚各测一次血压",
+      "group": "must",
+      "deleted": false
+    },
+    {
+      "id": "aerobic30",
+      "label": "有氧 ≥ 30 分钟",
+      "group": "must",
+      "deleted": true
+    },
+    {
+      "id": "potassium",
+      "label": "高钾食物 ≥ 1 份",
+      "group": "must",
+      "deleted": false
+    },
+    {
+      "id": "no_sugar_drink",
+      "label": "含糖饮料 = 0",
+      "group": "must",
+      "deleted": false
+    },
+    {
+      "id": "resistance",
+      "label": "抗阻 2–3 次/周",
+      "group": "bonus",
+      "deleted": false
+    },
+    {
+      "id": "vegetable500",
+      "label": "蔬菜 ≥ 500g",
+      "group": "bonus",
+      "deleted": false
+    },
+    {
+      "id": "sleep7",
+      "label": "睡眠 ≥ 7 小时且 23:30 前入睡",
+      "group": "bonus",
+      "deleted": false
+    },
+    {
+      "id": "stand_hourly",
+      "label": "每坐 1 小时起身活动",
+      "group": "bonus",
+      "deleted": false
+    },
+    {
+      "id": "breathing",
+      "label": "睡前 5 分钟呼吸放松",
+      "group": "bonus",
+      "deleted": false
+    },
+    {
+      "id": "measure_waist",
+      "label": "量腰围",
+      "group": "weekly",
+      "deleted": false
+    },
+    {
+      "id": "weigh",
+      "label": "称体重",
+      "group": "weekly",
+      "deleted": false
+    },
+    {
+      "id": "weekly_review",
+      "label": "复盘周平均 / 最高",
+      "group": "weekly",
+      "deleted": false
+    },
+    {
+      "id": "custom-1b5c54c569ed",
+      "label": "有氧 ≥ 15 分钟",
+      "group": "must",
+      "deleted": false
+    }
+  ]
 }

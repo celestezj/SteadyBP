@@ -26,12 +26,12 @@ python -m pytest tests -q
 每行一条 UTF-8 JSON 事件，必含 `schema`、`id`、`ts`、`type`、`tz`：
 
 - `reading`：`arm`（"L"/"R"）、`sys`、`dia`、可选 `hr`
-- `habit`：`done`（当日完成的打卡项 id 列表）
-- `checkin_item`：打卡项目录变更，`op` 为 `"add"`/`"remove"`、`item_id`；`add` 另含 `label`、`group`（`must`/`bonus`/`weekly`）
+- `habit`：`items`（当天全部打卡项 id 快照，含未勾选）、`done`（其中已勾选的 id 子集）
+- `checkin_item`：旧版打卡项目录变更（`op` 为 `"add"`/`"remove"`、`item_id`），仅用于还原升级前的历史日
 - `body`：`weight` 和/或 `waist`
 - `retract`：`target`（要隐藏的事件 `id`），读取时跳过目标事件，日志本身不重写
 
-打卡项目录 = 内置默认项按 `(ts, 文件行序)` 依次回放 `checkin_item` 得到；已移除项的 id 从 `habit.done` 读取时过滤，原始事件保持不变。
+打卡项目录保存在项目根目录 `config.json` 的 `checkin_items`（随代码仓库同步）：每项含永不复用的唯一 `id`、完整 `label`、`group`（`must`/`bonus`/`weekly`）和 `deleted` 标记。删除只置 `deleted` 并从当前清单隐藏；历史日按各自的 `habit.items` 快照原样展示，因此后续增删项不会改变过去某天的打卡详情。`habit` 事件随 `data/` 私密仓库同步，换设备后日历与历史详情可无损恢复。
 
 更正以**新增事件**表达（append-only）；读取按 `id` 并集合并。分析口径（聚类惩罚、日界、时段边界、参考线、目标）在 `data/config.json`，带 `caliber_version`，与数据日志分离，并**随私有数据仓库一起 git 跟踪**：多设备同步时往返保存；本地未改动时采用远端更新，本地有未同步的修改时以本地为准，新设备首次同步会自动从远端恢复。
 

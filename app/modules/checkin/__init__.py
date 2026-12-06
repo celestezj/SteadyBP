@@ -1,11 +1,10 @@
-import uuid
 from datetime import datetime
 
 from flask import Blueprint, current_app, jsonify, request
 
 from app.analysis.timeperiod import bio_day
-from app.core.events import make_checkin_item
 from app.modules.checkin import checkin
+from app.modules.checkin import registry as ck_registry
 
 bp = Blueprint("checkin", __name__)
 
@@ -15,7 +14,7 @@ MANIFEST = {
     "nav": {"label": "打卡", "order": 2},
     "blueprint": bp,
     "url_prefix": "",
-    "event_types": ["habit", "checkin_item"],
+    "event_types": ["habit"],
     "charts": [],
 }
 
@@ -32,9 +31,23 @@ def _parse_day(value):
     return datetime.strptime(value, "%Y-%m-%d").date()
 
 
+def _registry_path():
+    # The item registry lives in the code-tracked project config so every
+    # device renders history with the same ids, labels and groups.
+    return current_app.config["PROJECT_CONFIG_PATH"]
+
+
+def _registry():
+    return ck_registry.load(_registry_path())
+
+
+def _save_registry(entries):
+    ck_registry.save(_registry_path(), entries)
+
+
 @bp.route("/api/checkin/items", methods=["GET"])
 def get_items():
-    return jsonify({"items": checkin.items(_store().read().events)})
+    return jsonify({"items": checkin.items(_registry())})
 
 
 @bp.route("/api/checkin", methods=["GET"])
@@ -46,9 +59,14 @@ def get_status():
     except ValueError:
         return jsonify({"error": "日期格式应为 YYYY-MM-DD"}), 400
     events = _store().read().events
+    registry = _registry()
+    # A date argument asks for that day exactly as it was; no argument asks
+    # for the live checklist, where deleted items are hidden.
+    status = (checkin.day_status(events, day, start, registry) if day_str
+              else checkin.current_status(events, day, start, registry))
     return jsonify({
-        "status": checkin.day_status(events, day, start),
-        "weekly": checkin.weekly_status(events, day, start),
+        "status": status,
+        "weekly": checkin.weekly_status(events, day, start, registry),
     })
 
 
@@ -72,16 +90,17 @@ def toggle():
     now = datetime.now()
     day = bio_day(now, start)
     ts = now.strftime("%Y-%m-%dT%H:%M:%S")
+    registry = _registry()
     try:
         event = checkin.build_toggle_event(
-            state.events, day, item, done, start, ts=ts)
+            state.events, registry, day, item, done, start, ts=ts)
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
     store.append(event)
     events = store.read().events
     return jsonify({
         "event": event,
-        "status": checkin.day_status(events, day, start),
+        "status": checkin.current_status(events, day, start, registry),
     }), 201
 
 
@@ -102,14 +121,12 @@ def add_item():
     if len(label) > 40:
         return jsonify({"error": "项目名称最多 40 个字符"}), 400
 
-    existing = set(it["id"] for it in checkin.catalog(state.events))
-    item_id = "custom-" + uuid.uuid4().hex[:12]
-    while item_id in existing:
-        item_id = "custom-" + uuid.uuid4().hex[:12]
-    event = make_checkin_item("add", item_id, label=label, group=group)
-    store.append(event)
-    events = store.read().events
-    return jsonify({"event": event, "items": checkin.items(events)}), 201
+    entries = _registry()
+    item = {"id": ck_registry.new_item_id(entries), "label": label,
+            "group": group, "deleted": False}
+    entries.append(item)
+    _save_registry(entries)
+    return jsonify({"item": item, "items": checkin.items(entries)}), 201
 
 
 @bp.route("/api/checkin/items/<item_id>", methods=["DELETE"])
@@ -118,13 +135,16 @@ def remove_item(item_id):
     state = store.read()
     if state.readonly:
         return jsonify({"error": "只读模式，暂不可写"}), 409
-    existing = set(it["id"] for it in checkin.catalog(state.events))
-    if item_id not in existing:
-        return jsonify({"error": "打卡项不存在"}), 404
-    event = make_checkin_item("remove", item_id)
-    store.append(event)
-    events = store.read().events
-    return jsonify({"event": event, "items": checkin.items(events)}), 201
+    entries = _registry()
+    for entry in entries:
+        if entry["id"] == item_id and not entry["deleted"]:
+            entry["deleted"] = True
+            _save_registry(entries)
+            return jsonify({
+                "item": entry,
+                "items": checkin.items(entries),
+            }), 201
+    return jsonify({"error": "打卡项不存在"}), 404
 
 
 @bp.route("/api/checkin/calendar", methods=["GET"])
@@ -142,5 +162,6 @@ def calendar():
     events = _store().read().events
     return jsonify({
         "month": first.strftime("%Y-%m"),
-        "days": checkin.calendar_days(events, first.year, first.month, start),
+        "days": checkin.calendar_days(
+            events, first.year, first.month, start, _registry()),
     })
