@@ -818,26 +818,22 @@
       if (outcome) {
         outcome.innerHTML = "<div class='checkitem done'>" + escapeHtml(line) + "</div>";
       }
-      toast("同步完成");
     } else if (result.status === "conflict") {
       if (stage) { stage.textContent = "存在冲突，已暂停"; }
       line = "存在冲突，请在弹窗中逐条裁决";
       if (outcome) { renderConflicts(outcome, result.conflicts || []); }
-      toast("存在冲突，已暂停", true);
     } else if (result.status === "cancelled") {
       if (stage) { stage.textContent = "已取消同步"; }
       line = result.message || "已取消同步";
       if (outcome) {
         outcome.innerHTML = "<div class='checkitem'>" + escapeHtml(line) + "</div>";
       }
-      toast("已取消同步");
     } else {
       if (stage) { stage.textContent = "同步中止"; }
       line = result.message || "同步中止";
       if (outcome) {
         outcome.innerHTML = "<div class='checkitem'>" + escapeHtml(line) + "</div>";
       }
-      toast(line, true);
     }
 
     var pageEl = syncView ? syncView.querySelector("#sync-result") : null;
