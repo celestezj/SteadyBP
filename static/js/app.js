@@ -718,6 +718,7 @@
   var syncView = null;
   var syncJob = null;
   var syncPoll = null;
+  var syncRunning = false;
 
   function setSyncStage(stage, pct) {
     var mask = document.getElementById("sync-mask");
@@ -744,53 +745,106 @@
     mask.className = "sync-mask";
     mask.innerHTML =
       '<div class="sync-dialog" role="dialog" aria-modal="true" aria-labelledby="sync-title">' +
-        '<h3 id="sync-title">正在同步数据</h3>' +
+        '<div class="sync-head">' +
+          '<h3 id="sync-title">正在同步数据</h3>' +
+          '<button class="sync-close" id="sync-close" type="button" aria-label="关闭同步窗口">×</button>' +
+        '</div>' +
         '<div class="sync-stage" id="sync-stage">准备中…</div>' +
         '<div class="sync-progress"><div class="sync-progress-fill" id="sync-progress-fill"></div></div>' +
+        '<div class="sync-outcome" id="sync-outcome"></div>' +
         '<p class="sync-note">只同步 data/ 独立仓库（origin 指向私有数据仓库）中的事件日志，' +
           '不会提交或推送项目代码。取消会在当前步骤结束后生效，不会损坏仓库。</p>' +
         '<div class="sync-actions"><button class="ghost" id="sync-cancel">取消</button></div>' +
       '</div>';
     document.body.appendChild(mask);
-    mask.querySelector("#sync-cancel").addEventListener("click", function () {
-      if (!syncJob) { return; }
-      var btn = this;
-      btn.disabled = true;
-      btn.textContent = "正在取消…";
-      apiPost("/api/sync/jobs/" + encodeURIComponent(syncJob) + "/cancel", {})
-        .then(function (res) {
-          if (!res.ok) {
-            btn.disabled = false;
-            btn.textContent = "取消";
-            toast((res.data && res.data.message) || "取消失败", true);
-            return;
-          }
-          setSyncStage("正在取消…");
-        }).catch(function () {
-          btn.disabled = false;
-          btn.textContent = "取消";
-          toast("无法连接本地服务", true);
-        });
-    });
+    mask.querySelector("#sync-cancel").addEventListener("click", cancelSync);
+    mask.querySelector("#sync-close").addEventListener("click", onSyncClose);
+  }
+
+  function cancelSync() {
+    if (!syncJob) { return; }
+    var mask = document.getElementById("sync-mask");
+    if (!mask) { return; }
+    var cancelBtn = mask.querySelector("#sync-cancel");
+    var closeBtn = mask.querySelector("#sync-close");
+    if (cancelBtn) { cancelBtn.disabled = true; cancelBtn.textContent = "正在取消…"; }
+    if (closeBtn) { closeBtn.disabled = true; }
+    apiPost("/api/sync/jobs/" + encodeURIComponent(syncJob) + "/cancel", {})
+      .then(function (res) {
+        if (!res.ok) {
+          if (cancelBtn) { cancelBtn.disabled = false; cancelBtn.textContent = "取消"; }
+          if (closeBtn) { closeBtn.disabled = false; }
+          toast((res.data && res.data.message) || "取消失败", true);
+          return;
+        }
+        setSyncStage("正在取消…");
+      }).catch(function () {
+        if (cancelBtn) { cancelBtn.disabled = false; cancelBtn.textContent = "取消"; }
+        if (closeBtn) { closeBtn.disabled = false; }
+        toast("无法连接本地服务", true);
+      });
+  }
+
+  function onSyncClose() {
+    if (syncRunning) {
+      // While a run is in flight the close control means "cancel"; it only
+      // dismisses the window once the job has settled.
+      if (syncJob) { cancelSync(); }
+      return;
+    }
+    closeSyncModal();
   }
 
   function finishSync(result) {
-    var el2 = syncView ? syncView.querySelector("#sync-result") : null;
-    if (!el2) { return; }
+    if (syncPoll) { clearInterval(syncPoll); syncPoll = null; }
+    syncJob = null;
+    syncRunning = false;
+
+    var mask = document.getElementById("sync-mask");
+    var stage = mask ? mask.querySelector("#sync-stage") : null;
+    var fill = mask ? mask.querySelector("#sync-progress-fill") : null;
+    var outcome = mask ? mask.querySelector("#sync-outcome") : null;
+    var actions = mask ? mask.querySelector(".sync-actions") : null;
+    var closeBtn = mask ? mask.querySelector("#sync-close") : null;
+    if (actions) { actions.style.display = "none"; }
+    if (closeBtn) { closeBtn.disabled = false; }
+
+    var line;
     if (result.status === "ok") {
-      renderSyncResult(el2, result);
+      if (fill) { fill.style.width = "100%"; }
+      if (stage) { stage.textContent = "同步完成"; }
+      line = "同步完成：推送 " + result.local_added + " 条，拉取 " +
+        result.remote_added + " 条";
+      if (outcome) {
+        outcome.innerHTML = "<div class='checkitem done'>" + escapeHtml(line) + "</div>";
+      }
       toast("同步完成");
     } else if (result.status === "conflict") {
-      renderConflicts(el2, result.conflicts || []);
+      if (stage) { stage.textContent = "存在冲突，已暂停"; }
+      line = "存在冲突，请在弹窗中逐条裁决";
+      if (outcome) { renderConflicts(outcome, result.conflicts || []); }
       toast("存在冲突，已暂停", true);
     } else if (result.status === "cancelled") {
-      el2.innerHTML = "<div class='checkitem'>" +
-        escapeHtml(result.message || "已取消同步") + "</div>";
+      if (stage) { stage.textContent = "已取消同步"; }
+      line = result.message || "已取消同步";
+      if (outcome) {
+        outcome.innerHTML = "<div class='checkitem'>" + escapeHtml(line) + "</div>";
+      }
       toast("已取消同步");
     } else {
-      el2.innerHTML = "<div class='checkitem'>" +
-        escapeHtml(result.message || "同步中止") + "</div>";
-      toast(result.message || "同步中止", true);
+      if (stage) { stage.textContent = "同步中止"; }
+      line = result.message || "同步中止";
+      if (outcome) {
+        outcome.innerHTML = "<div class='checkitem'>" + escapeHtml(line) + "</div>";
+      }
+      toast(line, true);
+    }
+
+    var pageEl = syncView ? syncView.querySelector("#sync-result") : null;
+    if (pageEl) {
+      pageEl.innerHTML = "<div class='checkitem " +
+        (result.status === "ok" ? "done" : "") + "'>" +
+        escapeHtml(line) + "</div>";
     }
   }
 
@@ -801,6 +855,7 @@
       if (!jobId) { return; }
       apiGet("/api/sync/jobs/" + encodeURIComponent(jobId))
         .then(function (res) {
+          if (!syncJob || jobId !== syncJob) { return; }
           if (!res.ok || !res.data || !res.data.id) {
             misses += 1;
             return;
@@ -809,36 +864,34 @@
           var job = res.data;
           setSyncStage(job.stage, job.progress);
           if (job.state !== "running") {
-            var result = job.result || {};
-            closeSyncModal();
-            finishSync(result);
+            finishSync(job.result || {});
           }
         }).catch(function () { misses += 1; });
       if (misses >= 6) {
-        closeSyncModal();
-        toast("无法获取同步进度，请检查本地服务", true);
+        finishSync({ status: "error",
+                     message: "无法获取同步进度，请检查本地服务" });
       }
     }, 400);
   }
 
   function startSync(resolutions) {
-    if (syncJob) { return; }
+    if (syncJob || syncRunning) { return; }
     syncView = viewEls["sync"] || syncView;
     openSyncModal();
+    syncRunning = true;
     setSyncStage("准备中…", 0);
     var payload = resolutions ? { resolutions: resolutions } : {};
     apiPost("/api/sync/jobs", payload).then(function (res) {
       if (!res.ok || !res.data || !res.data.job) {
-        closeSyncModal();
-        toast((res.data && res.data.message) || "同步启动失败", true);
+        finishSync({ status: "error",
+                     message: (res.data && res.data.message) || "同步启动失败" });
         return;
       }
       syncJob = res.data.job.id;
       setSyncStage(res.data.job.stage || "准备中…", res.data.job.progress || 0);
       pollSyncJob();
     }).catch(function () {
-      closeSyncModal();
-      toast("无法连接本地服务，同步未启动", true);
+      finishSync({ status: "error", message: "无法连接本地服务，同步未启动" });
     });
   }
 
@@ -864,17 +917,6 @@
       });
       startSync(resolutions);
     });
-  }
-
-  function renderSyncResult(el2, d) {
-    if (d.status === "ok") {
-      el2.innerHTML = "<div class='checkitem done'>同步完成：推送 " + d.local_added +
-        " 条，拉取 " + d.remote_added + " 条</div>";
-    } else if (d.status === "conflict") {
-      renderConflicts(el2, d.conflicts);
-    } else {
-      el2.innerHTML = "<div class='checkitem'>" + escapeHtml(d.message || "同步中止") + "</div>";
-    }
   }
 
   function renderSync(el) {
