@@ -1,9 +1,9 @@
 """Event construction and validation for the raw event log.
 
-Four event types are defined: ``reading`` (single blood-pressure measurement),
-``habit`` (a day's check-in completion set), ``body`` (weight / waist) and
-``retract`` (tombstone naming the ``id`` of an event to hide). Only raw facts
-are stored; no derived values.
+Five event types are defined: ``reading`` (single blood-pressure measurement),
+``habit`` (a day's check-in completion set), ``checkin_item`` (add/remove a
+check-in item), ``body`` (weight / waist) and ``retract`` (tombstone naming
+the ``id`` of an event to hide). Only raw facts are stored; no derived values.
 """
 
 import math
@@ -12,7 +12,9 @@ from datetime import datetime
 
 CURRENT_SCHEMA = 1
 
-EVENT_TYPES = ("reading", "habit", "body", "retract")
+EVENT_TYPES = ("reading", "habit", "checkin_item", "body", "retract")
+
+CHECKIN_GROUPS = ("must", "bonus", "weekly")
 
 # Plausibility bounds (inclusive). Shared wording with the frontend so a
 # rejected value always reports the same range.
@@ -122,6 +124,33 @@ def make_habit(done, ts=None, event_id=None):
     return ev
 
 
+def _checkin_label(label):
+    text = label.strip() if isinstance(label, str) else ""
+    if not text:
+        raise ValueError("checkin_item.label must be a non-empty string")
+    if len(text) > 40:
+        raise ValueError("checkin_item.label must be at most 40 characters")
+    return text
+
+
+def make_checkin_item(op, item_id, label=None, group=None, ts=None,
+                      event_id=None):
+    """Add or remove a check-in item (append-only catalog change)."""
+    if op not in ("add", "remove"):
+        raise ValueError("checkin_item.op must be 'add' or 'remove'")
+    if not isinstance(item_id, str) or not item_id:
+        raise ValueError("checkin_item.item_id must be a non-empty string")
+    ev = _base_event("checkin_item", ts, event_id)
+    ev["op"] = op
+    ev["item_id"] = item_id
+    if op == "add":
+        if group not in CHECKIN_GROUPS:
+            raise ValueError("checkin_item.group must be must/bonus/weekly")
+        ev["label"] = _checkin_label(label)
+        ev["group"] = group
+    return ev
+
+
 def make_body(weight=None, waist=None, ts=None, event_id=None):
     if weight is None and waist is None:
         raise ValueError("体重、腰围至少填写一项")
@@ -173,6 +202,17 @@ def validate_event(ev):
     elif etype == "habit":
         if not isinstance(ev.get("done"), list):
             raise ValueError("habit.done must be a list")
+    elif etype == "checkin_item":
+        op = ev.get("op")
+        if op not in ("add", "remove"):
+            raise ValueError("checkin_item.op must be 'add' or 'remove'")
+        if not isinstance(ev.get("item_id"), str) or not ev["item_id"]:
+            raise ValueError("checkin_item.item_id must be a non-empty string")
+        if op == "add":
+            if ev.get("group") not in CHECKIN_GROUPS:
+                raise ValueError(
+                    "checkin_item.group must be must/bonus/weekly")
+            _checkin_label(ev.get("label"))
     elif etype == "body":
         if ev.get("weight") is None and ev.get("waist") is None:
             raise ValueError("body requires weight or waist")

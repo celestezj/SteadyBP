@@ -2,6 +2,7 @@ import json
 import os
 import subprocess
 import time
+from datetime import datetime
 
 from app import create_app
 from app.core import logstore
@@ -45,9 +46,137 @@ def test_api_flow(tmpdir):
 
     resp = client.get("/api/checkin?date=2026-03-05")
     assert resp.status_code == 200
-    status = resp.get_json()["status"]
+    data = resp.get_json()
+    status = data["status"]
     assert status["achieved"] is False
     assert status["streak"] == 0
+    assert "targets" not in data
+    assert data["weekly"]["items"]
+
+
+def test_checkin_toggle_uses_server_time(tmpdir, monkeypatch):
+    app = create_app(log_path=str(tmpdir.join("bp-log.jsonl")))
+    client = app.test_client()
+    import app.modules.checkin as checkin_api
+
+    class FakeDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 3, 5, 23, 30, 0)
+
+    monkeypatch.setattr(checkin_api, "datetime", FakeDatetime)
+    resp = _post(client, "/api/checkin/toggle", {
+        "item": "aerobic30", "done": True,
+        "date": "2020-01-01", "ts": "2020-01-01T00:00:00",
+    })
+    assert resp.status_code == 201
+    body = resp.get_json()
+    assert body["event"]["ts"] == "2026-03-05T23:30:00"
+    assert body["status"]["date"] == "2026-03-05"
+    assert body["status"]["done"] == ["aerobic30"]
+    assert client.get("/api/log").get_json()["events"][0]["ts"] == \
+        "2026-03-05T23:30:00"
+
+    # Before 05:00 the bio-day is still the previous calendar day.
+    class EarlyDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 3, 6, 3, 0, 0)
+
+    monkeypatch.setattr(checkin_api, "datetime", EarlyDatetime)
+    resp = _post(client, "/api/checkin/toggle", {"item": "potassium", "done": True})
+    assert resp.status_code == 201
+    body = resp.get_json()
+    assert body["status"]["date"] == "2026-03-05"
+    assert set(body["status"]["done"]) == set(["aerobic30", "potassium"])
+
+
+def test_checkin_item_crud(tmpdir):
+    app = create_app(log_path=str(tmpdir.join("bp-log.jsonl")))
+    client = app.test_client()
+
+    groups = client.get("/api/checkin/items").get_json()["items"]
+    assert groups["must"] and groups["bonus"] and groups["weekly"]
+
+    resp = _post(client, "/api/checkin/items", {"group": "must", "label": "  新项目  "})
+    assert resp.status_code == 201
+    body = resp.get_json()
+    event = body["event"]
+    item_id = event["item_id"]
+    assert event["type"] == "checkin_item" and event["op"] == "add"
+    assert event["label"] == "新项目"
+    assert item_id.startswith("custom-")
+    assert any(it["id"] == item_id for it in body["items"]["must"])
+    raw = client.get("/api/log").get_json()["events"]
+    assert [e["type"] for e in raw] == ["checkin_item"]
+
+    resp = _post(client, "/api/checkin/toggle", {"item": item_id, "done": True})
+    assert resp.status_code == 201
+    assert client.get("/api/checkin").get_json()["status"]["done"] == [item_id]
+
+    resp = client.delete("/api/checkin/items/" + item_id)
+    assert resp.status_code == 201
+    assert resp.get_json()["event"]["op"] == "remove"
+    assert all(it["id"] != item_id for it in resp.get_json()["items"]["must"])
+    # A removed item disappears from the status snapshot too.
+    assert client.get("/api/checkin").get_json()["status"]["done"] == []
+    assert _post(client, "/api/checkin/toggle",
+                 {"item": item_id, "done": True}).status_code == 400
+
+
+def test_checkin_item_validation(tmpdir):
+    app = create_app(log_path=str(tmpdir.join("bp-log.jsonl")))
+    client = app.test_client()
+
+    assert _post(client, "/api/checkin/items",
+                 {"group": "must", "label": "   "}).status_code == 400
+    assert _post(client, "/api/checkin/items",
+                 {"group": "nope", "label": "x"}).status_code == 400
+    assert _post(client, "/api/checkin/items",
+                 {"group": "must", "label": "x" * 41}).status_code == 400
+    assert client.delete("/api/checkin/items/does-not-exist").status_code == 404
+
+    assert _post(client, "/api/checkin/toggle",
+                 {"item": "", "done": True}).status_code == 400
+    assert _post(client, "/api/checkin/toggle",
+                 {"item": "aerobic30", "done": "yes"}).status_code == 400
+    assert _post(client, "/api/checkin/toggle",
+                 {"item": "aerobic30"}).status_code == 400
+    assert _post(client, "/api/checkin/toggle",
+                 {"item": "unknown", "done": True}).status_code == 400
+    assert client.get("/api/log").get_json()["events"] == []
+
+
+def test_checkin_writes_rejected_when_readonly(tmpdir):
+    log_path = tmpdir.join("bp-log.jsonl")
+    log_path.write(
+        '{"schema": 2, "id": "future", "ts": "2026-03-05T12:00:00", '
+        '"type": "habit", "done": []}\n')
+    app = create_app(log_path=str(log_path))
+    client = app.test_client()
+
+    assert _post(client, "/api/checkin/toggle",
+                 {"item": "aerobic30", "done": True}).status_code == 409
+    assert _post(client, "/api/checkin/items",
+                 {"group": "must", "label": "x"}).status_code == 409
+    assert client.delete("/api/checkin/items/aerobic30").status_code == 409
+
+
+def test_checkin_calendar(tmpdir):
+    app = create_app(log_path=str(tmpdir.join("bp-log.jsonl")))
+    client = app.test_client()
+
+    resp = client.get("/api/checkin/calendar?month=2026-03")
+    assert resp.status_code == 200
+    assert resp.get_json() == {"month": "2026-03", "days": []}
+    assert client.get("/api/checkin/calendar?month=2026-13").status_code == 400
+    assert client.get("/api/checkin/calendar?month=hello").status_code == 400
+
+    _post(client, "/api/checkin/toggle", {"item": "aerobic30", "done": True})
+    today = client.get("/api/checkin").get_json()["status"]["date"]
+    days = client.get(
+        "/api/checkin/calendar?month=" + today[:7]).get_json()["days"]
+    assert any(d["date"] == today for d in days)
 
 
 def test_delete_appends_tombstone(tmpdir):

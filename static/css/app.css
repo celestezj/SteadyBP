@@ -187,3 +187,54 @@ button.primary:disabled { opacity: .5; cursor: not-allowed; }
 .stat b { font-size: 20px; color: #2f7dd0; }
 .toast { position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); background: #1f2d3d; color: #fff; padding: 10px 18px; border-radius: 8px; font-size: 14px; z-index: 20; }
 .toast.err { background: #c0392b; }
+
+/* ---------------- 打卡 ---------------- */
+.ck-cal-card { display: flex; flex-direction: column; align-items: center; }
+.ck-cal-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; max-width: 380px; margin-bottom: 12px; }
+.ck-cal-head #ck-month-label { font-size: 15px; font-weight: 600; }
+.ck-cal-head .ghost { padding: 4px 12px; font-size: 16px; line-height: 1; }
+.ck-cal { width: 100%; max-width: 380px; }
+.ck-weekhead, .ck-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; }
+.ck-weekhead { margin-bottom: 6px; }
+.ck-weekhead span { text-align: center; font-size: 12px; color: #8a99a8; }
+.ck-day {
+  display: flex; align-items: center; justify-content: center;
+  aspect-ratio: 1 / 1; border-radius: 8px; font-size: 13px;
+  color: #445; background: #f5f7fa; user-select: none;
+}
+.ck-day.empty { background: transparent; }
+.ck-day[data-date] { cursor: pointer; }
+.ck-day.checked { background: #d8ecff; color: #2f7dd0; font-weight: 600; }
+.ck-day.checked[data-date]:hover { background: #c3e2ff; }
+.ck-day.achieved { background: #d9f2e3; color: #1a9850; }
+.ck-day.achieved[data-date]:hover { background: #c3ebd3; }
+.ck-day.today { box-shadow: inset 0 0 0 2px #3a8ee6; }
+.ck-row .ck-label { flex: 1 1 auto; display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.ck-row .ck-label input { margin: 0; flex: 0 0 auto; }
+.ck-remove {
+  margin-left: auto; flex: 0 0 auto; padding: 2px 10px; font-size: 12px;
+  color: #c0392b; background: #fff; border: 1px solid #f0d0cb;
+  border-radius: 6px; cursor: pointer;
+}
+.ck-remove:hover { background: #fff5f4; }
+.ck-badge {
+  margin-left: auto; flex: 0 0 auto; padding: 2px 8px; font-size: 11px;
+  color: #1a9850; background: #e6f6ec; border-radius: 10px;
+}
+.ck-row .ck-badge + .ck-remove { margin-left: 8px; }
+.ck-add { display: flex; gap: 8px; margin: 10px 0 4px; }
+.ck-add input { flex: 1 1 auto; min-width: 0; padding: 7px 10px; border: 1px solid #cfd8e3; border-radius: 6px; font-size: 13px; }
+.ck-add input:focus { outline: none; border-color: #3a8ee6; }
+.ck-add button { flex: 0 0 auto; }
+.ck-detail {
+  width: 420px; max-width: calc(100vw - 40px); max-height: calc(100vh - 40px);
+  overflow-y: auto; background: #fff; border-radius: 12px; padding: 20px 22px;
+  box-shadow: 0 18px 48px rgba(0,0,0,.3);
+}
+.ck-detail-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+.ck-detail-head h3 { margin: 0; font-size: 16px; }
+.ck-detail-sum { font-size: 13px; color: #6b7c8c; margin-bottom: 10px; }
+.ck-detail .checkitem { cursor: default; }
+.ck-detail .checkitem input { accent-color: #3a8ee6; }
+.ck-detail .checkitem.missed { color: #c0392b; font-weight: 600; }
+.ck-detail .checkitem.missed input { accent-color: #c0392b; }

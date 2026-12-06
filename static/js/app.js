@@ -271,61 +271,271 @@
   }
 
   // ---------------- 打卡 ----------------
-  var checkinDate = null;
+  var ckMonth = null;
+  var ckMonthPinned = false;
+
+  function ckPad(n) { return (n < 10 ? "0" : "") + n; }
+
+  function ckTodayStr() {
+    var d = new Date();
+    return d.getFullYear() + "-" + ckPad(d.getMonth() + 1) + "-" + ckPad(d.getDate());
+  }
+
+  function ckMonthOf(dateStr) { return String(dateStr || "").slice(0, 7); }
+
+  function ckShiftMonth(month, delta) {
+    var parts = (month || ckMonthOf(ckTodayStr())).split("-");
+    var y = parseInt(parts[0], 10);
+    var m = parseInt(parts[1], 10) + delta;
+    while (m < 1) { m += 12; y -= 1; }
+    while (m > 12) { m -= 12; y += 1; }
+    return y + "-" + ckPad(m);
+  }
 
   function renderCheckin(el) {
-    el.innerHTML = '<div class="card"><div id="ck-stats" class="stats"></div>' +
-      '<div id="ck-body" class="muted">加载中…</div></div>' +
-      '<div class="card"><h2>目标</h2><div id="ck-targets" class="muted"></div></div>';
+    el.innerHTML =
+      '<div class="card ck-cal-card">' +
+        '<div class="ck-cal-head">' +
+          '<button type="button" class="ghost" id="ck-prev" aria-label="上个月">‹</button>' +
+          '<span id="ck-month-label"></span>' +
+          '<button type="button" class="ghost" id="ck-next" aria-label="下个月">›</button>' +
+        '</div>' +
+        '<div id="ck-cal" class="ck-cal muted">加载中…</div>' +
+      '</div>' +
+      '<div class="card">' +
+        '<div id="ck-stats" class="stats"></div>' +
+        '<div id="ck-body" class="muted">加载中…</div>' +
+      '</div>';
+    el.querySelector("#ck-prev").addEventListener("click", function () {
+      ckMonth = ckShiftMonth(ckMonth, -1);
+      ckMonthPinned = true;
+      loadCheckin(el);
+    });
+    el.querySelector("#ck-next").addEventListener("click", function () {
+      ckMonth = ckShiftMonth(ckMonth, 1);
+      ckMonthPinned = true;
+      loadCheckin(el);
+    });
     loadCheckin(el);
   }
 
   function loadCheckin(el) {
-    var url = "/api/checkin" + (checkinDate ? ("?date=" + checkinDate) : "");
-    apiGet(url).then(function (res) {
+    apiGet("/api/checkin").then(function (res) {
+      if (!res.ok) {
+        toast(res.data.error || "打卡数据加载失败", true);
+        return;
+      }
       var data = res.data;
       var status = data.status;
-      checkinDate = status.date;
-      el.querySelector("#ck-stats").innerHTML =
-        "<div class='stat'>达标 <b>" + (status.achieved ? "是" : "否") + "</b></div>" +
-        "<div class='stat'>连续 <b>" + status.streak + "</b> 天</div>" +
-        "<div class='stat'>日期 <b>" + status.date + "</b></div>";
+      if (!ckMonth || !ckMonthPinned) { ckMonth = ckMonthOf(status.date); }
+      var month = ckMonth;
+      renderCkStats(el, status);
+      renderCkList(el, status, data.weekly);
+      apiGet("/api/checkin/calendar?month=" + encodeURIComponent(month))
+        .then(function (calRes) {
+          if (month !== ckMonth) { return; }
+          if (!calRes.ok) {
+            toast(calRes.data.error || "日历加载失败", true);
+            return;
+          }
+          renderCkCalendar(el, status, calRes.data.days, month);
+        }, function () { toast("日历加载失败", true); });
+    }, function () { toast("打卡数据加载失败", true); });
+  }
 
-      var html = "";
+  function renderCkStats(el, status) {
+    el.querySelector("#ck-stats").innerHTML =
+      "<div class='stat'>达标 <b>" + (status.achieved ? "是" : "否") + "</b></div>" +
+      "<div class='stat'>连续 <b>" + status.streak + "</b> 天</div>" +
+      "<div class='stat'>今日完成 <b>" + status.done.length + "</b> 项</div>" +
+      "<div class='stat'>日期 <b>" + escapeHtml(status.date) + "</b></div>";
+  }
+
+  function renderCkCalendar(el, status, days, month) {
+    var y = parseInt(month.slice(0, 4), 10);
+    var m = parseInt(month.slice(5, 7), 10);
+    el.querySelector("#ck-month-label").textContent = y + "年" + m + "月";
+    var checked = {};
+    (days || []).forEach(function (d) { checked[d.date] = d; });
+    var lead = (new Date(y, m - 1, 1).getDay() + 6) % 7;
+    var total = new Date(y, m, 0).getDate();
+    var week = ["一", "二", "三", "四", "五", "六", "日"];
+    var html = "<div class='ck-weekhead'>";
+    week.forEach(function (w) { html += "<span>" + w + "</span>"; });
+    html += "</div><div class='ck-grid'>";
+    for (var i = 0; i < lead; i++) {
+      html += "<span class='ck-day empty'></span>";
+    }
+    for (var dnum = 1; dnum <= total; dnum++) {
+      var ds = y + "-" + ckPad(m) + "-" + ckPad(dnum);
+      var info = checked[ds];
+      var cls = "ck-day";
+      if (info) { cls += " checked" + (info.achieved ? " achieved" : ""); }
+      if (ds === status.date) { cls += " today"; }
+      html += "<span class='" + cls + "'" +
+        (info ? " data-date='" + ds + "' role='button' tabindex='0'" : "") +
+        ">" + dnum + "</span>";
+    }
+    html += "</div>";
+    var cal = el.querySelector("#ck-cal");
+    cal.className = "ck-cal";
+    cal.innerHTML = html;
+    cal.onclick = function (ev) {
+      var cell = ev.target.closest ? ev.target.closest(".ck-day[data-date]") : null;
+      if (cell) { openCheckinDetail(cell.getAttribute("data-date")); }
+    };
+    cal.onkeydown = function (ev) {
+      if (ev.key !== "Enter" && ev.key !== " ") { return; }
+      var cell = ev.target.closest ? ev.target.closest(".ck-day[data-date]") : null;
+      if (cell) {
+        ev.preventDefault();
+        openCheckinDetail(cell.getAttribute("data-date"));
+      }
+    };
+  }
+
+  function ckSetBusy(body, busy) {
+    body.querySelectorAll("input,button").forEach(function (node) {
+      node.disabled = busy;
+    });
+  }
+
+  function renderCkList(el, status, weekly) {
+    var groupNames = { must: "必做", bonus: "加分", weekly: "每周" };
+    var weekDone = {};
+    ((weekly && weekly.items) || []).forEach(function (it) {
+      if (it.done) { weekDone[it.id] = true; }
+    });
+    var html = "";
+    ["must", "bonus", "weekly"].forEach(function (g) {
+      html += "<div class='group-title'>" + groupNames[g] + "</div>";
+      (status.groups[g] || []).forEach(function (it) {
+        html += "<div class='checkitem ck-row" + (it.done ? " done" : "") + "'>" +
+          "<label class='ck-label'><input type='checkbox' data-item='" +
+            escapeHtml(it.id) + "'" + (it.done ? " checked" : "") + "> " +
+            escapeHtml(it.label) + "</label>" +
+          (g === "weekly" && weekDone[it.id] ?
+            "<span class='ck-badge'>本周已完成</span>" : "") +
+          "<button type='button' class='ck-remove' data-item='" +
+            escapeHtml(it.id) + "'>移除</button>" +
+          "</div>";
+      });
+      html += "<div class='ck-add'><input type='text' maxlength='40' data-group='" +
+        g + "' placeholder='添加" + groupNames[g] + "项'>" +
+        "<button type='button' class='ghost' data-add='" + g + "'>添加</button></div>";
+    });
+    var body = el.querySelector("#ck-body");
+    body.className = "";
+    body.innerHTML = html;
+
+    body.querySelectorAll("input[type=checkbox]").forEach(function (cb) {
+      cb.addEventListener("change", function () {
+        ckSetBusy(body, true);
+        apiPost("/api/checkin/toggle", {
+          item: cb.dataset.item, done: cb.checked
+        }).then(function (r) {
+          if (!r.ok) {
+            cb.checked = !cb.checked;
+            ckSetBusy(body, false);
+            toast(r.data.error || "保存失败", true);
+            return;
+          }
+          loadCheckin(el);
+        }, function () {
+          cb.checked = !cb.checked;
+          ckSetBusy(body, false);
+          toast("网络错误，保存失败", true);
+        });
+      });
+    });
+
+    body.querySelectorAll(".ck-remove").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        ckSetBusy(body, true);
+        apiDelete("/api/checkin/items/" + encodeURIComponent(btn.dataset.item))
+          .then(function (r) {
+            if (!r.ok) {
+              ckSetBusy(body, false);
+              toast(r.data.error || "移除失败", true);
+              return;
+            }
+            loadCheckin(el);
+          }, function () {
+            ckSetBusy(body, false);
+            toast("网络错误，移除失败", true);
+          });
+      });
+    });
+
+    body.querySelectorAll(".ck-add").forEach(function (row) {
+      var input = row.querySelector("input");
+      function submit() {
+        var label = input.value.trim();
+        if (!label) { input.focus(); return; }
+        ckSetBusy(body, true);
+        apiPost("/api/checkin/items", {
+          group: input.dataset.group, label: label
+        }).then(function (r) {
+          if (!r.ok) {
+            ckSetBusy(body, false);
+            toast(r.data.error || "添加失败", true);
+            return;
+          }
+          loadCheckin(el);
+        }, function () {
+          ckSetBusy(body, false);
+          toast("网络错误，添加失败", true);
+        });
+      }
+      row.querySelector("button").addEventListener("click", submit);
+      input.addEventListener("keydown", function (ev) {
+        if (ev.key === "Enter") { ev.preventDefault(); submit(); }
+      });
+    });
+  }
+
+  function openCheckinDetail(dateStr) {
+    apiGet("/api/checkin?date=" + encodeURIComponent(dateStr)).then(function (res) {
+      if (!res.ok) {
+        toast(res.data.error || "无法读取当日打卡", true);
+        return;
+      }
+      var status = res.data.status;
       var groupNames = { must: "必做", bonus: "加分", weekly: "每周" };
+      var html = "<div class='ck-detail' role='dialog' aria-modal='true'>" +
+        "<div class='ck-detail-head'><h3>打卡详情 · " +
+          escapeHtml(status.date) + "</h3>" +
+          "<button type='button' class='sync-close' id='ck-detail-close' " +
+            "aria-label='关闭'>×</button></div>" +
+        "<div class='ck-detail-sum'>" +
+          (status.achieved ? "必做全部完成" : "必做项未全部完成") +
+          " · 共完成 " + status.done.length + " 项</div>";
       ["must", "bonus", "weekly"].forEach(function (g) {
         html += "<div class='group-title'>" + groupNames[g] + "</div>";
-        status.groups[g].forEach(function (it) {
-          html += "<label class='checkitem " + (it.done ? "done" : "") + "'>" +
-            "<input type='checkbox' data-item='" + it.id + "' " + (it.done ? "checked" : "") + "> " +
+        (status.groups[g] || []).forEach(function (it) {
+          var missed = g === "must" && !it.done;
+          html += "<label class='checkitem" + (it.done ? " done" : "") +
+            (missed ? " missed" : "") + "'>" +
+            "<input type='checkbox' disabled" + (it.done ? " checked" : "") + "> " +
             escapeHtml(it.label) + "</label>";
         });
       });
-      var body = el.querySelector("#ck-body");
-      body.className = "";
-      body.innerHTML = html;
-      body.querySelectorAll("input[type=checkbox]").forEach(function (cb) {
-        cb.addEventListener("change", function () {
-          apiPost("/api/checkin/toggle", {
-            date: checkinDate, item: cb.dataset.item, done: cb.checked
-          }).then(function (r) {
-            if (!r.ok) { toast(r.data.error || "保存失败", true); }
-            loadCheckin(el);
-          });
-        });
+      html += "</div>";
+      var mask = document.createElement("div");
+      mask.className = "modal-mask";
+      mask.innerHTML = html;
+      document.body.appendChild(mask);
+      function close() {
+        if (mask.parentNode) { mask.parentNode.removeChild(mask); }
+        document.removeEventListener("keydown", onKey);
+      }
+      function onKey(ev) { if (ev.key === "Escape") { close(); } }
+      mask.addEventListener("click", function (ev) {
+        if (ev.target === mask) { close(); }
       });
-
-      var t = data.targets || {};
-      var parts = [];
-      if (t.waist) {
-        parts.push("腰围 " + t.waist.value + "cm（<90：" + (t.waist.lt_90 ? "达标" : "未达标") + "）");
-      }
-      if (t.weight) {
-        parts.push("体重 " + t.weight.value + "kg（较首测 " + t.weight.drop + "kg，" +
-          (t.weight.reached ? "已达目标" : "目标-" + t.weight.target_drop + "kg") + "）");
-      }
-      el.querySelector("#ck-targets").textContent = parts.length ? parts.join("；") : "暂无体重/腰围数据";
-    });
+      mask.querySelector("#ck-detail-close").addEventListener("click", close);
+      document.addEventListener("keydown", onKey);
+    }, function () { toast("无法读取当日打卡", true); });
   }
 
   // ---------------- 分析 ----------------

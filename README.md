@@ -27,7 +27,11 @@ python -m pytest tests -q
 
 - `reading`：`arm`（"L"/"R"）、`sys`、`dia`、可选 `hr`
 - `habit`：`done`（当日完成的打卡项 id 列表）
+- `checkin_item`：打卡项目录变更，`op` 为 `"add"`/`"remove"`、`item_id`；`add` 另含 `label`、`group`（`must`/`bonus`/`weekly`）
 - `body`：`weight` 和/或 `waist`
+- `retract`：`target`（要隐藏的事件 `id`），读取时跳过目标事件，日志本身不重写
+
+打卡项目录 = 内置默认项按 `(ts, 文件行序)` 依次回放 `checkin_item` 得到；已移除项的 id 从 `habit.done` 读取时过滤，原始事件保持不变。
 
 更正以**新增事件**表达（append-only）；读取按 `id` 并集合并。分析口径（聚类惩罚、日界、时段边界、参考线、目标）在 `data/config.json`，带 `caliber_version`，与数据日志分离，并**随私有数据仓库一起 git 跟踪**：多设备同步时往返保存；本地未改动时采用远端更新，本地有未同步的修改时以本地为准，新设备首次同步会自动从远端恢复。
 
