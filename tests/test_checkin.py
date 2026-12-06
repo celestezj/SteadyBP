@@ -99,6 +99,7 @@ def test_toggle_snapshots_the_whole_catalog():
                                     "aerobic30", True, ts=ts)
     assert ev["type"] == "habit" and ev["done"] == ["aerobic30"]
     assert ev["items"] == _all_ids(reg)
+    assert ev["achieved"] is False
     events.append(ev)
 
     ev2 = checkin.build_toggle_event(events, reg, date(2026, 3, 5),
@@ -110,6 +111,39 @@ def test_toggle_snapshots_the_whole_catalog():
                                      "aerobic30", False, ts=ts)
     assert "aerobic30" not in ev3["done"]
     assert "potassium" in ev3["done"]
+
+
+def test_toggle_records_achievement():
+    reg = _defaults()
+    events = []
+    ts = "2026-03-05T12:00:00"
+    must = [e["id"] for e in reg if e["group"] == "must"]
+    for idx, item_id in enumerate(must):
+        ev = checkin.build_toggle_event(events, reg, date(2026, 3, 5),
+                                        item_id, True, ts=ts)
+        events.append(ev)
+        assert ev["achieved"] is (idx == len(must) - 1)
+    assert events[-1]["achieved"] is True
+    assert checkin.is_achieved(events, date(2026, 3, 5), 5, reg) is True
+
+    off = checkin.build_toggle_event(events, reg, date(2026, 3, 5),
+                                     must[0], False, ts=ts)
+    assert off["achieved"] is False
+    events.append(off)
+    assert checkin.is_achieved(events, date(2026, 3, 5), 5, reg) is False
+
+
+def test_recorded_achievement_wins_over_derivation():
+    reg = _defaults()
+    # The only must item present is done, which would derive True, but the
+    # recorded flag says otherwise and must win.
+    events = [make_habit(["bp_am_pm"], items=["bp_am_pm"], achieved=False,
+                         ts="2026-03-02T22:00:00")]
+    assert checkin.is_achieved(events, date(2026, 3, 2), 5, reg) is False
+    assert checkin.day_status(
+        events, date(2026, 3, 2), 5, reg)["achieved"] is False
+    days = checkin.calendar_days(events, 2026, 3, 5, reg)
+    assert days[0]["achieved"] is False
 
 
 def test_deleted_items_are_hidden_and_untoggleable():

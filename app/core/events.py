@@ -1,8 +1,9 @@
 """Event construction and validation for the raw event log.
 
 Five event types are defined: ``reading`` (single blood-pressure measurement),
-``habit`` (a day's check-in snapshot: ``items`` catalog ids plus the ``done``
-subset), ``checkin_item`` (legacy add/remove of a check-in item, still read
+``habit`` (a day's check-in snapshot: ``items`` catalog ids, the ``done``
+subset and the recorded ``achieved`` flag), ``checkin_item`` (legacy
+add/remove of a check-in item, still read
 to reconstruct pre-snapshot days), ``body`` (weight / waist) and ``retract``
 (tombstone naming the ``id`` of an event to hide). Only raw facts are stored;
 no derived values.
@@ -118,8 +119,12 @@ def make_reading(arm, sys, dia, hr=None, ts=None, event_id=None):
     return ev
 
 
-def make_habit(done, items=None, ts=None, event_id=None):
-    """``items`` is the full catalog snapshot for the day (ids, in order)."""
+def make_habit(done, items=None, achieved=None, ts=None, event_id=None):
+    """``items`` is the full catalog snapshot for the day (ids, in order).
+
+    ``achieved`` records whether all of that day's must items were done at
+    write time, so past achievement cannot drift when the catalog changes.
+    """
     if done is None:
         raise ValueError("habit requires a 'done' collection")
     ev = _base_event("habit", ts, event_id)
@@ -134,6 +139,10 @@ def make_habit(done, items=None, ts=None, event_id=None):
                 seen.add(item_id)
                 ordered.append(item_id)
         ev["items"] = ordered
+    if achieved is not None:
+        if not isinstance(achieved, bool):
+            raise ValueError("habit.achieved must be a boolean")
+        ev["achieved"] = achieved
     return ev
 
 
@@ -222,6 +231,8 @@ def validate_event(ev):
                 if not isinstance(item_id, str) or not item_id:
                     raise ValueError(
                         "habit.items must contain non-empty strings")
+        if "achieved" in ev and not isinstance(ev.get("achieved"), bool):
+            raise ValueError("habit.achieved must be a boolean")
     elif etype == "checkin_item":
         op = ev.get("op")
         if op not in ("add", "remove"):

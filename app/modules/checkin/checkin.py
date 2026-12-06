@@ -170,6 +170,13 @@ def _achieved(entries, done):
     return bool(must) and all(mid in done for mid in must)
 
 
+def _day_achieved(entries, ev):
+    """Recorded achievement wins; events written before it existed derive."""
+    if ev is not None and isinstance(ev.get("achieved"), bool):
+        return ev["achieved"]
+    return _achieved(entries, _done_on(entries, ev))
+
+
 def day_entries(events, day, start_hour, registry):
     latest = _habit_days(events, start_hour)
     return _day_view(events, day, start_hour, registry, latest)[0]
@@ -184,7 +191,7 @@ def done_for_day(events, day, start_hour, registry):
 def is_achieved(events, day, start_hour, registry):
     latest = _habit_days(events, start_hour)
     entries, ev = _day_view(events, day, start_hour, registry, latest)
-    return _achieved(entries, _done_on(entries, ev))
+    return _day_achieved(entries, ev)
 
 
 def streak(events, today, start_hour, registry):
@@ -195,7 +202,7 @@ def streak(events, today, start_hour, registry):
         entries, ev = _day_view(events, day, start_hour, registry, latest)
         if ev is None:
             break
-        if _achieved(entries, _done_on(entries, ev)):
+        if _day_achieved(entries, ev):
             count += 1
             day = day - timedelta(days=1)
         else:
@@ -221,7 +228,8 @@ def build_toggle_event(events, registry, day, item_id, done, start_hour=5,
     else:
         current.discard(item_id)
     from app.core.events import make_habit
-    return make_habit(sorted(current), items=active_ids, ts=ts)
+    return make_habit(sorted(current), items=active_ids,
+                      achieved=_achieved(active, current), ts=ts)
 
 
 def current_status(events, day, start_hour, registry):
@@ -232,7 +240,7 @@ def current_status(events, day, start_hour, registry):
     return {
         "date": day.isoformat(),
         "done": sorted(done),
-        "achieved": _achieved(active, done),
+        "achieved": _day_achieved(active, ev),
         "streak": streak(events, day, start_hour, registry),
         "groups": _grouped(active, done),
     }
@@ -246,7 +254,7 @@ def day_status(events, day, start_hour, registry):
     return {
         "date": day.isoformat(),
         "done": sorted(done),
-        "achieved": _achieved(entries, done),
+        "achieved": _day_achieved(entries, ev),
         "streak": streak(events, day, start_hour, registry),
         "groups": _grouped(entries, done),
     }
@@ -292,6 +300,6 @@ def calendar_days(events, year, month, start_hour, registry):
         out.append({
             "date": day.isoformat(),
             "done_count": len(done),
-            "achieved": _achieved(entries, done),
+            "achieved": _day_achieved(entries, _ev),
         })
     return out

@@ -6,7 +6,7 @@ from datetime import datetime
 
 from app import create_app
 from app.core import logstore
-from app.core.events import make_reading
+from app.core.events import make_habit, make_reading
 
 
 def _post(client, path, payload):
@@ -82,6 +82,7 @@ def test_checkin_toggle_uses_server_time(tmpdir, monkeypatch):
     body = resp.get_json()
     assert body["event"]["ts"] == "2026-03-05T23:30:00"
     assert "aerobic30" in body["event"]["items"]
+    assert body["event"]["achieved"] is False
     assert body["status"]["date"] == "2026-03-05"
     assert body["status"]["done"] == ["aerobic30"]
     assert client.get("/api/log").get_json()["events"][0]["ts"] == \
@@ -239,6 +240,21 @@ def test_checkin_calendar(tmpdir):
     days = client.get(
         "/api/checkin/calendar?month=" + today[:7]).get_json()["days"]
     assert any(d["date"] == today for d in days)
+
+
+def test_checkin_calendar_uses_recorded_achievement(tmpdir):
+    app = create_app(log_path=str(tmpdir.join("bp-log.jsonl")),
+                     sync_config_path=str(tmpdir.join("config.json")))
+    app.extensions["store"].append(make_habit(
+        ["bp_am_pm"], items=["bp_am_pm"], achieved=True,
+        ts="2026-03-02T22:00:00"))
+    client = app.test_client()
+    days = client.get(
+        "/api/checkin/calendar?month=2026-03").get_json()["days"]
+    assert days == [{"date": "2026-03-02", "done_count": 1,
+                     "achieved": True}]
+    status = client.get("/api/checkin?date=2026-03-02").get_json()["status"]
+    assert status["achieved"] is True
 
 
 def test_delete_appends_tombstone(tmpdir):

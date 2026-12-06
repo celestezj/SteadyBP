@@ -26,7 +26,7 @@ python -m pytest tests -q
 每行一条 UTF-8 JSON 事件，必含 `schema`、`id`、`ts`、`type`、`tz`：
 
 - `reading`：`arm`（"L"/"R"）、`sys`、`dia`、可选 `hr`
-- `habit`：`items`（当天全部打卡项 id 快照，含未勾选）、`done`（其中已勾选的 id 子集）
+- `habit`：`items`（当天全部打卡项 id 快照，含未勾选）、`done`（其中已勾选的 id 子集）、`achieved`（写入时当天必做是否全部完成；旧事件缺省时按快照推导）
 - `checkin_item`：旧版打卡项目录变更（`op` 为 `"add"`/`"remove"`、`item_id`），仅用于还原升级前的历史日
 - `body`：`weight` 和/或 `waist`
 - `retract`：`target`（要隐藏的事件 `id`），读取时跳过目标事件，日志本身不重写
