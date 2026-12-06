@@ -234,15 +234,141 @@ def test_missing_origin_blocks(tmpdir):
     assert _local_ids(data) == {"L1"}
 
 
-def test_not_a_standalone_repo_blocks(tmpdir):
-    plain = os.path.join(str(tmpdir), "plain")
-    os.makedirs(plain)
-    logstore.write_log(os.path.join(plain, "bp-log.jsonl"),
-                       [_make_event("L1", "2026-03-01T07:00:00")])
-    result = sync_logic.sync(os.path.join(plain, "bp-log.jsonl"), git_url="x")
-    assert result["status"] == "blocked", result
-    checks = {c["check"]: c for c in result["checks"]}
-    assert checks["repo"]["ok"] is False
+def test_sync_initializes_fresh_device_and_pulls(tmpdir):
+    bare = _bare(tmpdir)
+    _seed_remote(bare, tmpdir, {
+        "README.md": "keep\n",
+        REMOTE: json.dumps(_make_event("R1", "2026-03-01T07:00:00"),
+                           ensure_ascii=False) + "\n",
+    })
+    root = os.path.join(str(tmpdir), "fresh")
+    os.makedirs(root)
+    data = os.path.join(root, "data")
+    log_path = os.path.join(data, "bp-log.jsonl")
+
+    result = sync_logic.sync(log_path, git_url=bare)
+    assert result["status"] == "ok", result
+    assert result["local_added"] == 0
+    assert result["remote_added"] == 1
+    assert os.path.isdir(os.path.join(data, ".git"))
+    assert [ev["id"] for ev in logstore.read_raw(log_path)] == ["R1"]
+    assert _remote_ids(bare) == {"R1"}
+    assert os.path.isfile(os.path.join(data, "README.md"))
+    # The code checkout beside data/ is not turned into a repository.
+    assert not os.path.isdir(os.path.join(root, ".git"))
+
+
+def test_sync_initializes_plain_data_dir_and_merges(tmpdir):
+    bare = _bare(tmpdir)
+    _seed_remote(bare, tmpdir, {
+        REMOTE: json.dumps(_make_event("R1", "2026-03-01T07:00:00"),
+                           ensure_ascii=False) + "\n",
+    })
+    data = os.path.join(str(tmpdir), "plain", "data")
+    os.makedirs(data)
+    log_path = os.path.join(data, "bp-log.jsonl")
+    logstore.write_log(log_path, [_make_event("L1", "2026-03-02T07:00:00")])
+
+    result = sync_logic.sync(log_path, git_url=bare)
+    assert result["status"] == "ok", result
+    assert {ev["id"] for ev in logstore.read_raw(log_path)} == {"L1", "R1"}
+    assert _remote_ids(bare) == {"L1", "R1"}
+
+
+def test_sync_commits_and_pushes_data_config(tmpdir):
+    bare = _bare(tmpdir)
+    data = _data_repo(tmpdir, "p", [_make_event("A1", "2026-03-01T07:00:00")],
+                      bare)
+    caliber = {"caliber_version": 1, "targets": {"waist_goal": 80}}
+    with open(os.path.join(data, "config.json"), "w",
+              encoding="utf-8", newline="\n") as fh:
+        fh.write(json.dumps(caliber, ensure_ascii=False) + "\n")
+
+    result = _sync(data)
+    assert result["status"] == "ok", result
+    show = _git(["show", "main:config.json"], bare)
+    assert show.returncode == 0, show.stderr
+    assert json.loads(show.stdout)["targets"]["waist_goal"] == 80
+
+
+def test_sync_fresh_device_restores_config(tmpdir):
+    bare = _bare(tmpdir)
+    _seed_remote(bare, tmpdir, {
+        REMOTE: json.dumps(_make_event("R1", "2026-03-01T07:00:00"),
+                           ensure_ascii=False) + "\n",
+        "config.json": json.dumps({"targets": {"waist_goal": 82}}) + "\n",
+    })
+    root = os.path.join(str(tmpdir), "fresh")
+    os.makedirs(root)
+    data = os.path.join(root, "data")
+    log_path = os.path.join(data, "bp-log.jsonl")
+
+    result = sync_logic.sync(log_path, git_url=bare)
+    assert result["status"] == "ok", result
+    with open(os.path.join(data, "config.json"), encoding="utf-8") as fh:
+        assert json.load(fh)["targets"]["waist_goal"] == 82
+
+
+def test_sync_local_config_wins_over_remote(tmpdir):
+    bare = _bare(tmpdir)
+    _seed_remote(bare, tmpdir, {
+        REMOTE: json.dumps(_make_event("A1", "2026-03-01T07:00:00"),
+                           ensure_ascii=False) + "\n",
+        "config.json": json.dumps({"targets": {"waist_goal": 70}}) + "\n",
+    })
+    data = _data_repo(tmpdir, "p", [_make_event("B1", "2026-03-02T07:00:00")],
+                      bare)
+    local_config = os.path.join(data, "config.json")
+    with open(local_config, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(json.dumps({"targets": {"waist_goal": 80}}) + "\n")
+
+    result = _sync(data)
+    assert result["status"] == "ok", result
+    with open(local_config, encoding="utf-8") as fh:
+        assert json.load(fh)["targets"]["waist_goal"] == 80
+    show = _git(["show", "main:config.json"], bare)
+    assert show.returncode == 0, show.stderr
+    assert json.loads(show.stdout)["targets"]["waist_goal"] == 80
+
+
+def test_sync_adopts_remote_config_when_local_clean(tmpdir):
+    bare = _bare(tmpdir)
+    _seed_remote(bare, tmpdir, {
+        REMOTE: json.dumps(_make_event("A1", "2026-03-01T07:00:00"),
+                           ensure_ascii=False) + "\n",
+        "config.json": json.dumps({"targets": {"waist_goal": 70}}) + "\n",
+    })
+    data = _data_repo(tmpdir, "b", [_make_event("B1", "2026-03-02T07:00:00")],
+                      bare)
+    # An earlier sync left this device on the old caliber, committed cleanly.
+    local_config = os.path.join(data, "config.json")
+    with open(local_config, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(json.dumps({"targets": {"waist_goal": 60}}) + "\n")
+    _git(["add", "-A"], data)
+    _git(["commit", "-m", "old caliber"], data)
+
+    result = _sync(data)
+    assert result["status"] == "ok", result
+    with open(local_config, encoding="utf-8") as fh:
+        assert json.load(fh)["targets"]["waist_goal"] == 70
+
+
+def test_preconditions_tolerate_missing_data_dir(tmpdir):
+    root = os.path.join(str(tmpdir), "fresh")
+    os.makedirs(root)
+    log_path = os.path.join(root, "data", "bp-log.jsonl")
+
+    ok, checks = sync_logic.preconditions(
+        log_path, "git@example.invalid:me/data.git")
+    assert ok is True
+    by_name = {c["check"]: c for c in checks}
+    assert by_name["repo"]["ok"] is True
+    assert "自动" in by_name["repo"]["message"]
+
+    # Without any configured remote there is still a real blocker.
+    ok, checks = sync_logic.preconditions(log_path)
+    assert ok is False
+    assert {c["check"]: c for c in checks}["remote"]["ok"] is False
 
 
 def test_progress_reports_stages(tmpdir):
@@ -318,19 +444,24 @@ def test_preconditions_require_origin(tmpdir):
     assert all(c["ok"] for c in checks)
 
 
-def test_web_url_conversions():
-    assert sync_logic.web_url("git@github.com:me/steady.git") == \
-        "https://github.com/me/steady"
-    assert sync_logic.web_url("ssh://git@github.com/me/steady.git") == \
-        "https://github.com/me/steady"
-    assert sync_logic.web_url("https://github.com/me/steady.git") == \
-        "https://github.com/me/steady"
-    assert sync_logic.web_url("http://example.com/me/repo") == \
-        "http://example.com/me/repo"
-    # non-web remotes and hostile schemes never become links
-    assert sync_logic.web_url("/srv/git/repo.git") is None
-    assert sync_logic.web_url("javascript:alert(1)") is None
-    assert sync_logic.web_url(None) is None
+def test_github_web_url_from_ssh():
+    target = "https://github.com/celestezj/SteadyBP-data"
+    assert sync_logic.github_web_url(
+        "git@github.com:celestezj/SteadyBP-data.git") == target
+    # A local SSH alias must still infer the GitHub page from the repo path.
+    assert sync_logic.github_web_url(
+        "git@celestezj:celestezj/SteadyBP-data.git") == target
+    assert sync_logic.github_web_url(
+        "ssh://git@github.com:22/celestezj/SteadyBP-data.git") == target
+    # Only SSH remotes are accepted, so credentials never become a link.
+    assert sync_logic.github_web_url(
+        "https://user:secret@github.com/a/b.git") is None
+    assert sync_logic.github_web_url("https://github.com/a/b.git") is None
+    assert sync_logic.github_web_url("javascript:alert(1)") is None
+    assert sync_logic.github_web_url("/srv/git/repo.git") is None
+    assert sync_logic.github_web_url("C:/work/repo") is None
+    assert sync_logic.github_web_url("git@github.com:onlyowner") is None
+    assert sync_logic.github_web_url(None) is None
 
 
 def test_token_scrubbed(monkeypatch):

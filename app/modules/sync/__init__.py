@@ -1,3 +1,6 @@
+import json
+import os
+import tempfile
 import threading
 import time
 import uuid
@@ -30,13 +33,50 @@ def _local_path():
 
 
 def _settings():
-    cfg = current_app.extensions["store"].config().get("sync") or {}
+    cfg = current_app.extensions["store"].sync_config()
     return {
         "git_url": cfg.get("git_url"),
-        "repo_url": cfg.get("repo_url"),
         "branch": cfg.get("branch") or "main",
         "data_path": cfg.get("data_path") or sync_logic.REMOTE_FILE,
     }
+
+
+def _public_remote(ssh_url):
+    web = sync_logic.github_web_url(ssh_url) if ssh_url else None
+    configured = bool(web)
+    return {
+        "ssh_url": ssh_url if configured else None,
+        "web_url": web,
+        "configured": configured,
+    }
+
+
+def _save_ssh_url(config_path, ssh_url):
+    raw = {}
+    if os.path.exists(config_path):
+        with open(config_path, encoding="utf-8") as fh:
+            raw = json.load(fh)
+    if not isinstance(raw, dict):
+        raise ValueError("配置文件格式不正确")
+    # Flat project-root config: only the remote is device-local, so keep any
+    # branch/data_path the user set and write an explicit null when cleared.
+    raw["git_url"] = ssh_url or None
+    raw.setdefault("branch", "main")
+    raw.setdefault("data_path", sync_logic.REMOTE_FILE)
+    parent = os.path.dirname(config_path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=parent or None, prefix=".config-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            json.dump(raw, fh, ensure_ascii=False, indent=2)
+            fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, config_path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
 
 
 def _public(job):
@@ -89,9 +129,26 @@ def _run_job(job, git_url, branch, local_path, data_path, resolutions):
 def status():
     settings = _settings()
     ok, checks = sync_logic.preconditions(_local_path(), settings["git_url"])
-    web = sync_logic.web_url(settings["repo_url"]) if settings["repo_url"] else None
-    remote = {"web_url": web} if web else None
-    return jsonify({"ok": ok, "checks": checks, "remote": remote})
+    return jsonify({"ok": ok, "checks": checks,
+                    "remote": _public_remote(settings["git_url"])})
+
+
+@bp.route("/api/sync/settings", methods=["POST"])
+def save_settings():
+    body = request.get_json(silent=True) or {}
+    ssh_url = (body.get("ssh_url") or "").strip()
+    if ssh_url and not sync_logic.github_web_url(ssh_url):
+        return jsonify({
+            "status": "invalid",
+            "message": "请填写 SSH 形式的地址，例如 "
+                       "git@github.com:you/SteadyBP-data.git",
+        }), 400
+    try:
+        _save_ssh_url(current_app.config["SYNC_CONFIG_PATH"], ssh_url)
+    except (OSError, ValueError) as exc:
+        return jsonify({"status": "error",
+                        "message": "无法保存配置：%s" % exc}), 500
+    return jsonify({"ok": True, "remote": _public_remote(ssh_url)})
 
 
 @bp.route("/api/sync/jobs", methods=["POST"])

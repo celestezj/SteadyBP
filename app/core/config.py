@@ -1,8 +1,11 @@
-"""Application config: analysis caliber kept separate from the data log.
+"""Application config split across two files.
 
-Cluster parameters, period boundaries and reference lines live here, each
-carrying a caliber version, so historical results stay reproducible without
-touching the event log.
+``data/config.json`` holds the analysis caliber (cluster parameters, period
+boundaries, reference lines, targets). It is versioned with the private data
+repo, so every device analyses the log with the same parameters.
+
+``config.json`` at the project root holds only the sync remote, which is
+device-independent metadata and is tracked by the code repo.
 """
 
 import copy
@@ -22,22 +25,23 @@ DEFAULT_CONFIG = {
     },
     "reference_lines": {"sys": [130, 140], "dia": [80, 90]},
     "targets": {"waist_lt": 90, "waist_goal": 85, "weight_drop": 2.0},
-    # data/ is its own git repository; its origin is the private data repo.
-    # Sync runs git only inside data/ and transfers only the event log, so the
-    # project checkout (code repo) is never touched. ``repo_url`` is the
-    # browsable link shown on the sync page; ``git_url`` is an optional fallback
-    # used only if data/ has no origin configured.
-    "sync": {
-        "repo_url": "https://github.com/celestezj/SteadyBP-data",
-        "git_url": "git@celestezj:celestezj/SteadyBP-data.git",
-        "branch": "main",
-        "data_path": "bp-log.jsonl",
-    },
+}
+
+# No remote by default: it is configured on the sync page and stored in the
+# tracked project-root config.json.
+DEFAULT_SYNC_CONFIG = {
+    "git_url": None,
+    "branch": "main",
+    "data_path": "bp-log.jsonl",
 }
 
 
 def default_config():
     return copy.deepcopy(DEFAULT_CONFIG)
+
+
+def default_sync_config():
+    return copy.deepcopy(DEFAULT_SYNC_CONFIG)
 
 
 def _deep_merge(base, override):
@@ -55,4 +59,14 @@ def load_config(path=None):
         with open(path, "r", encoding="utf-8") as fh:
             user = json.load(fh)
         _deep_merge(cfg, user)
+    return cfg
+
+
+def load_sync_config(path=None):
+    cfg = default_sync_config()
+    if path and os.path.exists(path):
+        with open(path, "r", encoding="utf-8") as fh:
+            user = json.load(fh)
+        if isinstance(user, dict):
+            _deep_merge(cfg, user)
     return cfg

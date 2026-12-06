@@ -719,6 +719,7 @@
   var syncJob = null;
   var syncPoll = null;
   var syncRunning = false;
+  var syncConfigured = false;
 
   function setSyncStage(stage, pct) {
     var mask = document.getElementById("sync-mask");
@@ -871,7 +872,7 @@
   }
 
   function startSync(resolutions) {
-    if (syncJob || syncRunning) { return; }
+    if (!syncConfigured || syncJob || syncRunning) { return; }
     syncView = viewEls["sync"] || syncView;
     openSyncModal();
     syncRunning = true;
@@ -915,31 +916,115 @@
     });
   }
 
+  // Mirror the server's inference so the page can preview the repository URL
+  // while the SSH address is being edited.
+  function githubWebFromSsh(value) {
+    var s = (value || "").trim();
+    if (!s || /^[A-Za-z]:[\\/]/.test(s) || /^[\/.~]/.test(s)) { return null; }
+    if (s.indexOf("://") >= 0 && s.indexOf("ssh://") !== 0) { return null; }
+    var m = /^ssh:\/\/(?:[^@\/]+@)?[^\/]+?\/(.+)$/.exec(s) ||
+            /^(?:[^@\/]+@)?[^:\/]+:(.+)$/.exec(s);
+    if (!m) { return null; }
+    var path = m[1].replace(/^\/+|\/+$/g, "");
+    if (/\.git$/.test(path)) { path = path.slice(0, -4); }
+    var parts = path.split("/").filter(Boolean);
+    if (parts.length < 2) { return null; }
+    return "https://github.com/" + parts.join("/");
+  }
+
   function renderSync(el) {
     syncView = el;
     el.innerHTML =
       '<div class="card"><h2>同步<span id="sync-repo-link"></span></h2>' +
+      '<div class="sync-setting">' +
+        '<label for="sync-ssh-url">远端仓库 SSH 地址</label>' +
+        '<input id="sync-ssh-url" type="text" spellcheck="false" autocomplete="off" ' +
+          'placeholder="git@github.com:you/SteadyBP-data.git">' +
+        '<button class="ghost" id="sync-save" type="button">保存</button>' +
+      '</div>' +
+      '<div class="sync-preview" id="sync-preview"></div>' +
       '<div id="sync-status" class="muted">检查前置条件…</div>' +
-      '<div class="row" style="margin-top:12px"><button class="primary" id="sync-run">同步</button></div>' +
+      '<div class="row" style="margin-top:12px"><button class="primary" id="sync-run" ' +
+        'title="从远端github拉取最新数据，将本地最新数据同步到远端">同步</button></div>' +
       '<div id="sync-result" style="margin-top:12px"></div></div>';
-    apiGet("/api/sync/status").then(function (res) {
-      var checks = res.data.checks || [];
-      el.querySelector("#sync-status").innerHTML = checks.map(function (c) {
-        return "<div class='checkitem " + (c.ok ? "done" : "") + "'>" + (c.ok ? "✓ " : "✗ ") +
-          escapeHtml(c.message) + "</div>";
-      }).join("");
-      // Repository link sits beside the "同步" heading; the raw URL is never
-      // printed, only used as the href.
-      var remote = res.data.remote || {};
-      var link = el.querySelector("#sync-repo-link");
-      if (link && remote.web_url && /^https?:\/\//i.test(remote.web_url)) {
-        link.innerHTML = "<a class='sync-remote-link' href='" + escapeHtml(remote.web_url) +
-          "' target='_blank' rel='noopener noreferrer'>打开数据同步仓库</a>";
+
+    var input = el.querySelector("#sync-ssh-url");
+    var preview = el.querySelector("#sync-preview");
+    var saveBtn = el.querySelector("#sync-save");
+    var runBtn = el.querySelector("#sync-run");
+
+    function showPreview() {
+      var value = input.value.trim();
+      var web = githubWebFromSsh(value);
+      if (!value) {
+        preview.className = "sync-preview";
+        preview.textContent = "未配置远端仓库地址时无法同步";
+      } else if (!web) {
+        preview.className = "sync-preview err";
+        preview.textContent = "请输入 SSH 地址，例如 git@github.com:you/SteadyBP-data.git";
+      } else {
+        preview.className = "sync-preview";
+        preview.textContent = "仓库网页地址：" + web;
       }
+      return web;
+    }
+
+    function refreshStatus() {
+      apiGet("/api/sync/status").then(function (res) {
+        var data = (res && res.data) || {};
+        var checks = data.checks || [];
+        el.querySelector("#sync-status").innerHTML = checks.map(function (c) {
+          return "<div class='checkitem " + (c.ok ? "done" : "") + "'>" +
+            (c.ok ? "✓ " : "✗ ") + escapeHtml(c.message) + "</div>";
+        }).join("");
+        var remote = data.remote || {};
+        syncConfigured = !!remote.configured;
+        input.value = remote.ssh_url || "";
+        showPreview();
+        runBtn.disabled = !syncConfigured;
+        runBtn.title = syncConfigured
+          ? "从远端github拉取最新数据，将本地最新数据同步到远端"
+          : "请先在同步页配置远端仓库 SSH 地址";
+        // The repository link sits beside the heading; the SSH address itself
+        // is shown in the editable field above.
+        var link = el.querySelector("#sync-repo-link");
+        if (link && remote.web_url && /^https?:\/\//i.test(remote.web_url)) {
+          link.innerHTML = "<a class='sync-remote-link' href='" +
+            escapeHtml(remote.web_url) +
+            "' target='_blank' rel='noopener noreferrer'>打开数据同步仓库</a>";
+        } else if (link) {
+          link.innerHTML = "";
+        }
+      });
+    }
+
+    input.addEventListener("input", showPreview);
+    saveBtn.addEventListener("click", function () {
+      var ssh = input.value.trim();
+      if (ssh && !githubWebFromSsh(ssh)) {
+        showPreview();
+        toast("请填写 SSH 形式的远端地址", true);
+        return;
+      }
+      saveBtn.disabled = true;
+      apiPost("/api/sync/settings", { ssh_url: ssh }).then(function (res) {
+        saveBtn.disabled = false;
+        if (!res.ok) {
+          toast((res.data && res.data.message) || "配置保存失败", true);
+          return;
+        }
+        toast(ssh ? "远端仓库地址已保存" : "已清除远端仓库地址");
+        refreshStatus();
+      }).catch(function () {
+        saveBtn.disabled = false;
+        toast("无法连接本地服务", true);
+      });
     });
-    el.querySelector("#sync-run").addEventListener("click", function () {
+    runBtn.addEventListener("click", function () {
+      if (runBtn.disabled) { return; }
       startSync(null);
     });
+    refreshStatus();
   }
 
   // Only a real plot (.chart-box holds the canvas) keeps the drilldown; empty

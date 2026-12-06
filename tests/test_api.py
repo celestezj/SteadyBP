@@ -122,17 +122,71 @@ def test_index_footer(tmpdir):
     assert "SteadyBP-data" not in html
 
 
-def test_sync_status_links_configured_data_repo(tmpdir):
-    app = create_app(log_path=str(tmpdir.join("bp-log.jsonl")))
+def test_sync_status_shows_configured_ssh_remote(tmpdir):
+    sync_config_path = str(tmpdir.join("config.json"))
+    with open(sync_config_path, "w", encoding="utf-8") as fh:
+        json.dump({"git_url": "git@celestezj:celestezj/SteadyBP-data.git"}, fh)
+    app = create_app(log_path=str(tmpdir.join("bp-log.jsonl")),
+                     sync_config_path=sync_config_path)
     client = app.test_client()
     resp = client.get("/api/sync/status")
     assert resp.status_code == 200
-    remote = resp.get_json()["remote"]
-    assert remote["web_url"] == "https://github.com/celestezj/SteadyBP-data"
-    # The git endpoint (possibly carrying credentials) never reaches the client.
-    body = resp.get_data(as_text=True)
-    assert "git_url" not in body
-    assert "git@" not in body
+    assert resp.get_json()["remote"] == {
+        "ssh_url": "git@celestezj:celestezj/SteadyBP-data.git",
+        "web_url": "https://github.com/celestezj/SteadyBP-data",
+        "configured": True,
+    }
+
+
+def test_sync_settings_save_and_clear(tmpdir):
+    sync_config_path = str(tmpdir.join("config.json"))
+    app = create_app(log_path=str(tmpdir.join("data", "bp-log.jsonl")),
+                     sync_config_path=sync_config_path)
+    client = app.test_client()
+
+    resp = _post(client, "/api/sync/settings",
+                 {"ssh_url": "git@github.com:me/SteadyBP-data.git"})
+    assert resp.status_code == 200
+    assert resp.get_json()["remote"] == {
+        "ssh_url": "git@github.com:me/SteadyBP-data.git",
+        "web_url": "https://github.com/me/SteadyBP-data",
+        "configured": True,
+    }
+    with open(sync_config_path, encoding="utf-8") as fh:
+        saved = json.load(fh)
+    assert saved["git_url"] == "git@github.com:me/SteadyBP-data.git"
+    assert saved["branch"] == "main"
+    assert saved["data_path"] == "bp-log.jsonl"
+
+    remote = client.get("/api/sync/status").get_json()["remote"]
+    assert remote["ssh_url"] == "git@github.com:me/SteadyBP-data.git"
+    assert remote["web_url"] == "https://github.com/me/SteadyBP-data"
+
+    # Clearing stores an explicit null so the default does not reappear.
+    resp = _post(client, "/api/sync/settings", {"ssh_url": ""})
+    assert resp.status_code == 200
+    assert resp.get_json()["remote"]["configured"] is False
+    with open(sync_config_path, encoding="utf-8") as fh:
+        saved = json.load(fh)
+    assert saved["git_url"] is None
+    assert client.get("/api/sync/status").get_json()["remote"]["configured"] is False
+
+
+def test_sync_settings_reject_non_ssh(tmpdir):
+    sync_config_path = str(tmpdir.join("config.json"))
+    with open(sync_config_path, "w", encoding="utf-8") as fh:
+        json.dump({"git_url": "git@github.com:me/SteadyBP-data.git"}, fh)
+    app = create_app(log_path=str(tmpdir.join("bp-log.jsonl")),
+                     sync_config_path=sync_config_path)
+    client = app.test_client()
+    for bad in ("https://github.com/me/SteadyBP-data.git",
+                "/srv/git/data.git",
+                "git@github.com:onlyowner"):
+        resp = _post(client, "/api/sync/settings", {"ssh_url": bad})
+        assert resp.status_code == 400, (bad, resp.get_json())
+    # Nothing was written; the configured remote is unchanged.
+    remote = client.get("/api/sync/status").get_json()["remote"]
+    assert remote["configured"] is True
 
 
 def test_sync_job_api_pushes_data_to_local_remote(tmpdir):
@@ -155,11 +209,11 @@ def test_sync_job_api_pushes_data_to_local_remote(tmpdir):
     subprocess.run(["git", "remote", "add", "origin", bare], cwd=data,
                    check=True)
 
-    config_path = str(tmpdir.join("config.json"))
-    with open(config_path, "w", encoding="utf-8") as fh:
-        json.dump({"sync": {"git_url": bare}}, fh)
+    sync_config_path = str(tmpdir.join("config.json"))
+    with open(sync_config_path, "w", encoding="utf-8") as fh:
+        json.dump({"git_url": bare}, fh)
 
-    app = create_app(log_path=log_path, config_path=config_path)
+    app = create_app(log_path=log_path, sync_config_path=sync_config_path)
     client = app.test_client()
     resp = client.post("/api/sync/jobs", data=json.dumps({}),
                        content_type="application/json")

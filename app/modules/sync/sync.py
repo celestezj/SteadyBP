@@ -13,6 +13,7 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 
 from app.core import logstore
 
@@ -20,6 +21,8 @@ TOKEN_ENV = "STEADYBP_GIT_TOKEN"
 DATA_FILE = "data/bp-log.jsonl"
 # Path of the log inside the private data repo (the data repo root).
 REMOTE_FILE = "bp-log.jsonl"
+# Analysis caliber, shared across devices through the data repo.
+CONFIG_FILE = "config.json"
 IDENTITY = {
     "GIT_AUTHOR_NAME": "SteadyBP Sync",
     "GIT_AUTHOR_EMAIL": "steadybp@localhost",
@@ -53,29 +56,40 @@ def _run(args, cwd=None, git_dir=None, env_extra=None):
     )
 
 
-def web_url(url):
-    """Best-effort browsable https link for common git remote forms.
+_SSH_URL_RE = re.compile(
+    r"^ssh://(?:[A-Za-z0-9._-]+@)?([A-Za-z0-9.-]+)(?::\d+)?/(.+)$")
+_SSH_SCP_RE = re.compile(r"^(?:[A-Za-z0-9._-]+@)?([A-Za-z0-9.-]+):(.+)$")
 
-    Only http(s) results are returned so the frontend never renders an
-    arbitrary scheme (e.g., ``javascript:``) as a link.
-    """
-    if not url:
+
+def _ssh_repo_path(url):
+    """Return ``owner/repo`` from an SSH git remote, or None if not SSH."""
+    s = (url or "").strip()
+    if not s or re.match(r"^[A-Za-z]:[\\/]", s) or s.startswith(("/", ".", "~")):
         return None
-    url = url.strip()
-    if url.startswith("git@") and ":" in url:
-        host, path = url[4:].split(":", 1)
-        url = "https://%s/%s" % (host, path)
-    elif url.startswith("ssh://"):
-        rest = url[len("ssh://"):]
-        if "@" in rest:
-            rest = rest.split("@", 1)[1]
-        host, _, path = rest.partition("/")
-        url = "https://%s/%s" % (host.split(":")[0], path)
-    if url.startswith("http://") or url.startswith("https://"):
-        if url.endswith(".git"):
-            url = url[:-4]
-        return url
-    return None
+    if "://" in s and not s.startswith("ssh://"):
+        return None
+    m = _SSH_URL_RE.match(s) or _SSH_SCP_RE.match(s)
+    if not m:
+        return None
+    path = m.group(2).strip("/")
+    if path.endswith(".git"):
+        path = path[:-4]
+    parts = [p for p in path.split("/") if p]
+    if len(parts) < 2:
+        return None
+    return "/".join(parts)
+
+
+def github_web_url(ssh_url):
+    """``https://github.com/<owner>/<repo>`` for an SSH remote, else None.
+
+    The SSH host may be a local alias (``git@celestezj:celestezj/repo.git``),
+    so the page URL is derived from the repository path, not the host. Only
+    SSH remotes are accepted, which also keeps any embedded credentials out
+    of the client.
+    """
+    path = _ssh_repo_path(ssh_url)
+    return ("https://github.com/" + path) if path else None
 
 
 def _data_dir(local_path):
@@ -96,6 +110,52 @@ def _origin_url(data_dir):
     return r.stdout.strip() if r.returncode == 0 else None
 
 
+def _is_standalone_repo(data_dir):
+    """True when ``data_dir`` is itself a git work tree root.
+
+    Never raises: the status check must survive a fresh checkout where data/
+    does not exist yet.
+    """
+    if not os.path.isdir(data_dir):
+        return False
+    try:
+        top = _toplevel(data_dir)
+    except OSError:
+        return False
+    return top is not None and (
+        os.path.realpath(top) == os.path.realpath(data_dir))
+
+
+def _ensure_repo(data_dir, branch):
+    """Make ``data_dir`` a standalone repository on ``branch``.
+
+    A fresh device has only the code checkout. Creating data/ here lets the
+    first sync fetch and pull the private data repository. Existing files
+    (such as a local log) are left in place. Returns an error message or
+    ``None``.
+    """
+    if os.path.exists(data_dir) and not os.path.isdir(data_dir):
+        return "data 路径已存在且不是目录"
+    try:
+        os.makedirs(data_dir, exist_ok=True)
+    except OSError as exc:
+        return "无法创建 data 目录：%s" % exc
+    try:
+        top = _toplevel(data_dir)
+    except OSError:
+        return "未找到 git 命令，无法初始化 data/ 仓库"
+    if top is not None and os.path.realpath(top) == os.path.realpath(data_dir):
+        return None
+    init = _git(data_dir, ["init", "-q"])
+    if init.returncode != 0:
+        return _scrub(init.stderr.strip() or "无法初始化 data 仓库")
+    ref = _git(data_dir, ["symbolic-ref", "HEAD",
+                          "refs/heads/" + (branch or "main")])
+    if ref.returncode != 0:
+        return _scrub(ref.stderr.strip() or "无法设置 data 仓库分支")
+    return None
+
+
 def preconditions(local_path, git_url=None):
     checks = []
     ok = True
@@ -113,35 +173,51 @@ def preconditions(local_path, git_url=None):
     })
 
     data_dir = _data_dir(local_path)
-    top = _toplevel(data_dir) if has_git else None
-    # The log's own directory must be the repository root. If a parent repo is
-    # reported instead, data/ is not the standalone private data repo.
-    standalone = (top is not None and
-                  os.path.realpath(top) == os.path.realpath(data_dir))
-    if not standalone:
+    # Sync initializes data/ itself, so a missing or uninitialized directory
+    # is not a blocker as long as git is available.
+    standalone = has_git and _is_standalone_repo(data_dir)
+    if not has_git:
+        repo_ok = False
+        repo_msg = "无法初始化 data/（git 不可用）"
+    elif standalone:
+        repo_ok = True
+        repo_msg = "data/ 是独立数据仓库"
+    elif os.path.isdir(data_dir):
+        repo_ok = True
+        repo_msg = "data/ 尚未初始化，首次同步会自动初始化为独立仓库"
+    else:
+        repo_ok = True
+        repo_msg = "data/ 尚未创建，首次同步会自动创建并拉取远端数据"
+    if not repo_ok:
         ok = False
-    checks.append({
-        "check": "repo", "ok": standalone,
-        "message": ("data/ 是独立数据仓库" if standalone
-                    else "data/ 不是独立 git 仓库，请将其关联到私有数据仓库"),
-    })
+    checks.append({"check": "repo", "ok": repo_ok, "message": repo_msg})
 
-    has_remote = bool((_origin_url(data_dir) if has_git else None) or git_url)
+    origin = None
+    if has_git and os.path.isdir(data_dir):
+        try:
+            origin = _origin_url(data_dir)
+        except OSError:
+            origin = None
+    has_remote = bool(origin or git_url)
     if not has_remote:
         ok = False
     checks.append({
         "check": "remote", "ok": has_remote,
-        "message": ("已关联私有数据仓库 origin" if has_remote
-                    else "未配置数据仓库（git remote origin）"),
+        "message": ("已配置私有数据仓库" if has_remote
+                    else "未配置数据仓库（在同步页填写 SSH 地址）"),
     })
 
     parent = os.path.dirname(local_path)
     if os.path.isdir(parent):
         data_ok = os.access(parent, os.W_OK)
         data_msg = "本地数据目录可写" if data_ok else "本地数据目录不可写"
+    elif os.path.isdir(os.path.dirname(parent)):
+        data_ok = os.access(os.path.dirname(parent), os.W_OK)
+        data_msg = ("本地项目目录可写，首次同步会创建 data/" if data_ok
+                    else "无法在本地创建 data/ 目录")
     else:
         data_ok = False
-        data_msg = "本地数据目录不存在"
+        data_msg = "本地项目目录不存在"
     if not data_ok:
         ok = False
     checks.append({"check": "data", "ok": data_ok, "message": data_msg})
@@ -173,6 +249,29 @@ def _counts(local_events, remote_events):
     local_ids = set(ev.get("id") for ev in local_events)
     remote_ids = set(ev.get("id") for ev in remote_events)
     return len(local_ids - remote_ids), len(remote_ids - local_ids)
+
+
+def _write_text_atomic(path, text):
+    parent = os.path.dirname(path)
+    fd, tmp = tempfile.mkstemp(dir=parent or None, prefix=".sync-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
+def _config_is_clean(data_dir, rel):
+    """True when the config is tracked and untouched since the last sync."""
+    tracked = _git(data_dir, ["ls-files", "--error-unmatch", "--", rel])
+    if tracked.returncode != 0:
+        return False
+    diff = _git(data_dir, ["diff", "--quiet", "HEAD", "--", rel])
+    return diff.returncode == 0
 
 
 def _is_cancelled(cancel):
@@ -212,14 +311,25 @@ def sync(local_path, branch="main", resolutions=None, progress=None,
         return out
 
     report("检查同步配置", 3)
+    data_dir = _data_dir(local_path)
+    branch = branch or "main"
+    checks = []
+    try:
+        has_git = _run(["--version"]).returncode == 0
+    except OSError:
+        has_git = False
+    if has_git:
+        # Fresh device: only the code checkout exists. Make data/ a repo so
+        # this first sync can fetch and pull the private data repository.
+        init_err = _ensure_repo(data_dir, branch)
+        if init_err:
+            return result("blocked", message=init_err)
     ok, checks = preconditions(local_path, git_url)
     if not ok:
         return result("blocked", message="同步前置条件不满足")
     if _is_cancelled(cancel):
         return _cancelled("检查同步配置")
 
-    data_dir = _data_dir(local_path)
-    branch = branch or "main"
     remote_path = (remote_path or REMOTE_FILE).replace(os.sep, "/")
     rel = os.path.relpath(local_path, data_dir).replace(os.sep, "/")
     if rel != remote_path:
@@ -227,11 +337,17 @@ def sync(local_path, branch="main", resolutions=None, progress=None,
                       message="配置的 data_path（%s）与本地日志位置（%s）不一致"
                               % (remote_path, rel))
 
-    if not _origin_url(data_dir) and git_url:
-        add = _git(data_dir, ["remote", "add", "origin", git_url])
-        if add.returncode != 0:
+    # The address configured on the sync page is authoritative: keep data/'s
+    # origin in step with it so edits take effect on the next run.
+    current_origin = _origin_url(data_dir)
+    if git_url and current_origin != git_url:
+        if current_origin is None:
+            update = _git(data_dir, ["remote", "add", "origin", git_url])
+        else:
+            update = _git(data_dir, ["remote", "set-url", "origin", git_url])
+        if update.returncode != 0:
             return result("error", message=_scrub(
-                add.stderr.strip() or "无法配置数据仓库 origin"))
+                update.stderr.strip() or "无法配置数据仓库 origin"))
 
     report("读取本地日志", 15)
     local_events = (logstore.read_raw(local_path)
@@ -293,13 +409,42 @@ def sync(local_path, branch="main", resolutions=None, progress=None,
         return _cancelled("写入本地日志", local_changed=local_changed,
                           local_added=local_added, remote_added=remote_added)
 
+    local_config = os.path.join(data_dir, CONFIG_FILE)
     if has_remote:
-        # Keep unrelated remote files (README, .gitattributes) in our tree.
-        # The log itself is excluded: ours already holds the union.
         tree = _git(data_dir, ["ls-tree", "-r", "--name-only",
                                 "refs/remotes/origin/" + branch])
-        others = [p for p in tree.stdout.splitlines()
-                  if p.strip() and p.strip() != remote_path]
+        remote_paths = [p.strip() for p in tree.stdout.splitlines() if p.strip()]
+        if CONFIG_FILE in remote_paths:
+            show_cfg = _git(data_dir, ["show", "refs/remotes/origin/%s:%s"
+                                       % (branch, CONFIG_FILE)])
+            if show_cfg.returncode != 0:
+                return result("error", local_changed=local_changed,
+                              pushed=False, local_added=local_added,
+                              remote_added=remote_added,
+                              message=_scrub(show_cfg.stderr.strip() or
+                                             "无法读取远端配置文件"))
+            local_text = None
+            if os.path.exists(local_config):
+                with open(local_config, encoding="utf-8") as fh:
+                    local_text = fh.read()
+            # Adopt the remote caliber when this device never edited its copy
+            # since the last sync, so changes made elsewhere propagate. A
+            # genuine local edit (or a not-yet-tracked config) wins instead.
+            if local_text is None or (
+                    _config_is_clean(data_dir, CONFIG_FILE)
+                    and local_text != show_cfg.stdout):
+                try:
+                    _write_text_atomic(local_config, show_cfg.stdout)
+                except OSError as exc:
+                    return result("error", local_changed=local_changed,
+                                  pushed=False, local_added=local_added,
+                                  remote_added=remote_added,
+                                  message="无法写入本地配置：%s" % exc)
+
+        # Keep unrelated remote files (README, .gitattributes) in our tree.
+        # The log already holds the union; the config was handled above.
+        others = [p for p in remote_paths
+                  if p != remote_path and p != CONFIG_FILE]
         if others:
             bring = _git(data_dir, ["checkout",
                                     "refs/remotes/origin/" + branch,
@@ -316,6 +461,13 @@ def sync(local_path, branch="main", resolutions=None, progress=None,
     if add.returncode != 0:
         return result("error", message=_scrub(
             add.stderr.strip() or "无法暂存本地日志"))
+    if os.path.exists(local_config):
+        # Force-add: the caliber is meant to be tracked, and an old device may
+        # still carry an ignore rule for it from before it moved into the repo.
+        add = _git(data_dir, ["add", "-f", "--", CONFIG_FILE])
+        if add.returncode != 0:
+            return result("error", message=_scrub(
+                add.stderr.strip() or "无法暂存分析口径配置"))
     staged = _git(data_dir, ["diff", "--cached", "--quiet"])
     if staged.returncode not in (0, 1):
         return result("error", message=_scrub(
