@@ -294,17 +294,19 @@
 
   function renderCheckin(el) {
     el.innerHTML =
-      '<div class="card ck-cal-card">' +
-        '<div class="ck-cal-head">' +
-          '<button type="button" class="ghost" id="ck-prev" aria-label="上个月">‹</button>' +
-          '<span id="ck-month-label"></span>' +
-          '<button type="button" class="ghost" id="ck-next" aria-label="下个月">›</button>' +
+      '<div class="ck-layout">' +
+        '<div class="card">' +
+          '<div id="ck-stats" class="stats"></div>' +
+          '<div id="ck-body" class="muted">加载中…</div>' +
         '</div>' +
-        '<div id="ck-cal" class="ck-cal muted">加载中…</div>' +
-      '</div>' +
-      '<div class="card">' +
-        '<div id="ck-stats" class="stats"></div>' +
-        '<div id="ck-body" class="muted">加载中…</div>' +
+        '<div class="card ck-cal-card">' +
+          '<div class="ck-cal-head">' +
+            '<button type="button" class="ghost" id="ck-prev" aria-label="上个月">‹</button>' +
+            '<span id="ck-month-label"></span>' +
+            '<button type="button" class="ghost" id="ck-next" aria-label="下个月">›</button>' +
+          '</div>' +
+          '<div id="ck-cal" class="ck-cal muted">加载中…</div>' +
+        '</div>' +
       '</div>';
     el.querySelector("#ck-prev").addEventListener("click", function () {
       ckMonth = ckShiftMonth(ckMonth, -1);
@@ -525,7 +527,28 @@
       mask.className = "modal-mask";
       mask.innerHTML = html;
       document.body.appendChild(mask);
+      // Lock background scrolling while the dialog is open. Both html and
+      // body are locked because either can be the scrolling box depending on
+      // the browser.
+      var prevHtmlOverflow = document.documentElement.style.overflow;
+      var prevBodyOverflow = document.body.style.overflow;
+      document.documentElement.style.overflow = "hidden";
+      document.body.style.overflow = "hidden";
+      function onWheel(ev) {
+        var dlg = mask.firstElementChild;
+        if (dlg && dlg.contains(ev.target)) {
+          var max = dlg.scrollHeight - dlg.clientHeight;
+          if (max > 0 && ((ev.deltaY < 0 && dlg.scrollTop > 0) ||
+                          (ev.deltaY > 0 && dlg.scrollTop < max))) {
+            return;
+          }
+        }
+        ev.preventDefault();
+      }
+      mask.addEventListener("wheel", onWheel, { passive: false });
       function close() {
+        document.documentElement.style.overflow = prevHtmlOverflow;
+        document.body.style.overflow = prevBodyOverflow;
         if (mask.parentNode) { mask.parentNode.removeChild(mask); }
         document.removeEventListener("keydown", onKey);
       }
