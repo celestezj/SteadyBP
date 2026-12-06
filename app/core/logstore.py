@@ -2,6 +2,7 @@
 
 import json
 import os
+import tempfile
 
 from . import events
 
@@ -80,13 +81,30 @@ def append_event(path, ev):
 
 
 def write_log(path, evts):
-    """Rewrite the whole log (used by sync merge write-back)."""
+    """Rewrite the whole log atomically (used by sync merge write-back).
+
+    The merged content is written to a temp file in the same directory and then
+    swapped in with ``os.replace``, so a crash or a cancelled sync can never
+    leave a half-written JSONL file behind.
+    """
     directory = os.path.dirname(path)
     if directory and not os.path.exists(directory):
         os.makedirs(directory)
-    with open(path, "w", encoding="utf-8") as fh:
-        for ev in evts:
-            fh.write(json.dumps(ev, ensure_ascii=False, sort_keys=True) + "\n")
+    fd, tmp = tempfile.mkstemp(prefix=".bp-log-", suffix=".tmp",
+                               dir=directory or ".")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            for ev in evts:
+                fh.write(json.dumps(ev, ensure_ascii=False, sort_keys=True) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def merge_by_id(local, remote):

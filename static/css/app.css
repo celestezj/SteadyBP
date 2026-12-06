@@ -124,6 +124,16 @@ button.ghost { background: #fff; color: #3a8ee6; border: 1px solid #3a8ee6; bord
 .recent-item .del-btn:hover { background: #fff5f4; }
 .sync-remote-link { margin-left: 10px; font-size: 13px; font-weight: 400; color: #2e86de; text-decoration: none; vertical-align: middle; }
 .sync-remote-link:hover { text-decoration: underline; }
+.sync-mask { position: fixed; top: 0; right: 0; bottom: 0; left: 0; background: rgba(15,23,34,.45); display: flex; align-items: center; justify-content: center; z-index: 80; }
+.sync-dialog { width: 420px; max-width: calc(100vw - 40px); background: #fff; border-radius: 12px; padding: 20px 22px; box-shadow: 0 18px 48px rgba(0,0,0,.3); }
+.sync-dialog h3 { margin: 0 0 10px; font-size: 16px; }
+.sync-stage { font-size: 13px; color: #445; margin-bottom: 8px; }
+.sync-progress { height: 12px; background: #eef2f6; border-radius: 6px; overflow: hidden; }
+.sync-progress-fill { height: 100%; width: 0; background: #3a8ee6; transition: width .25s ease; }
+.sync-note { margin: 12px 0 0; font-size: 12px; color: #8a99a8; line-height: 1.5; }
+.sync-actions { display: flex; justify-content: flex-end; margin-top: 16px; }
+.sync-actions button { min-width: 88px; }
+.sync-actions button:disabled { opacity: .5; cursor: default; }
 .conflicts { margin: 10px 0; }
 .conflict-row { border: 1px solid #f0d0cb; border-radius: 8px; padding: 10px 14px; margin-bottom: 10px; background: #fffafa; }
 .conflict-row h4 { margin: 0 0 8px; font-size: 13px; color: #a94442; }

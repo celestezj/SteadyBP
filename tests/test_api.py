@@ -1,6 +1,11 @@
 import json
+import os
+import subprocess
+import time
 
 from app import create_app
+from app.core import logstore
+from app.core.events import make_reading
 
 
 def _post(client, path, payload):
@@ -123,8 +128,64 @@ def test_sync_status_links_configured_data_repo(tmpdir):
     resp = client.get("/api/sync/status")
     assert resp.status_code == 200
     remote = resp.get_json()["remote"]
-    # Config wins over the checkout's git remote (which points at the code repo).
     assert remote["web_url"] == "https://github.com/celestezj/SteadyBP-data"
+    # The git endpoint (possibly carrying credentials) never reaches the client.
+    body = resp.get_data(as_text=True)
+    assert "git_url" not in body
+    assert "git@" not in body
+
+
+def test_sync_job_api_pushes_data_to_local_remote(tmpdir):
+    bare = str(tmpdir.join("data.git"))
+    os.makedirs(bare)
+    subprocess.run(["git", "init", "--bare", "-q", bare], check=True)
+
+    # data/ is its own repository (origin = the private data repo).
+    data = str(tmpdir.join("project", "data"))
+    os.makedirs(data)
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=data, check=True)
+    subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=data,
+                   check=True)
+    subprocess.run(["git", "config", "user.name", "tester"], cwd=data,
+                   check=True)
+    log_path = os.path.join(data, "bp-log.jsonl")
+    logstore.write_log(log_path, [make_reading("L", 120, 80, event_id="job1")])
+    subprocess.run(["git", "add", "-A"], cwd=data, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=data, check=True)
+    subprocess.run(["git", "remote", "add", "origin", bare], cwd=data,
+                   check=True)
+
+    config_path = str(tmpdir.join("config.json"))
+    with open(config_path, "w", encoding="utf-8") as fh:
+        json.dump({"sync": {"git_url": bare}}, fh)
+
+    app = create_app(log_path=log_path, config_path=config_path)
+    client = app.test_client()
+    resp = client.post("/api/sync/jobs", data=json.dumps({}),
+                       content_type="application/json")
+    assert resp.status_code == 202
+    job_id = resp.get_json()["job"]["id"]
+
+    job = None
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        state = client.get("/api/sync/jobs/" + job_id)
+        assert state.status_code == 200
+        job = state.get_json()
+        if job["state"] != "running":
+            break
+        time.sleep(0.05)
+
+    assert job is not None and job["state"] == "finished", job
+    assert job["result"]["status"] == "ok", job
+    assert job["result"]["local_added"] == 1
+
+    show = subprocess.run(
+        ["git", "show", "main:bp-log.jsonl"], cwd=bare,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        universal_newlines=True)
+    assert show.returncode == 0, show.stderr
+    assert json.loads(show.stdout.strip())["id"] == "job1"
 
 
 def test_api_body_analysis(tmpdir):

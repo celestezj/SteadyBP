@@ -1,4 +1,6 @@
-import os
+import threading
+import time
+import uuid
 
 from flask import Blueprint, current_app, jsonify, request
 
@@ -16,40 +18,162 @@ MANIFEST = {
     "charts": [],
 }
 
+# One sync at a time; jobs live in memory because this is a local app.
+_JOBS = {}
+_JOBS_LOCK = threading.Lock()
+_RUN_LOCK = threading.Lock()
+_ACTIVE = {"id": None}
 
-def _repo_path():
-    return current_app.config["PROJECT_ROOT"]
+
+def _local_path():
+    return current_app.config["LOG_PATH"]
 
 
-def _relpath():
-    log_path = current_app.config["LOG_PATH"]
+def _settings():
+    cfg = current_app.extensions["store"].config().get("sync") or {}
+    return {
+        "git_url": cfg.get("git_url"),
+        "repo_url": cfg.get("repo_url"),
+        "branch": cfg.get("branch") or "main",
+        "data_path": cfg.get("data_path") or sync_logic.REMOTE_FILE,
+    }
+
+
+def _public(job):
+    return {
+        "id": job["id"],
+        "state": job["state"],
+        "stage": job["stage"],
+        "progress": job["progress"],
+        "result": job["result"],
+    }
+
+
+def _prune():
+    now = time.time()
+    with _JOBS_LOCK:
+        finished = [(k, j) for k, j in _JOBS.items() if j["state"] != "running"]
+        finished.sort(key=lambda kv: kv[1].get("finished", 0))
+        while len(finished) > 20:
+            key, _ = finished.pop(0)
+            _JOBS.pop(key, None)
+        for key, job in list(_JOBS.items()):
+            if job["state"] != "running" and now - job.get("finished", now) > 3600:
+                _JOBS.pop(key, None)
+
+
+def _run_job(job, git_url, branch, local_path, data_path, resolutions):
+    def progress(stage, pct):
+        job["stage"] = stage
+        if isinstance(pct, (int, float)):
+            job["progress"] = int(max(0, min(100, pct)))
+
     try:
-        return os.path.relpath(log_path, _repo_path()).replace(os.sep, "/")
-    except ValueError:
-        return "data/bp-log.jsonl"
+        with _RUN_LOCK:
+            result = sync_logic.sync(
+                local_path, branch=branch, resolutions=resolutions,
+                progress=progress, cancel=job["cancel"],
+                remote_path=data_path, git_url=git_url)
+    except Exception as exc:  # keep the UI informed instead of hanging
+        result = {"status": "error", "message": str(exc)}
+
+    with _JOBS_LOCK:
+        job["result"] = result
+        job["state"] = "finished"
+        job["finished"] = time.time()
+        if _ACTIVE["id"] == job["id"]:
+            _ACTIVE["id"] = None
 
 
 @bp.route("/api/sync/status", methods=["GET"])
 def status():
-    repo = _repo_path()
-    ok, checks = sync_logic.preconditions(repo, _relpath())
-    # The config names the data repo explicitly; the git remote is only a
-    # fallback because this checkout may point at the code repo instead.
-    config = current_app.extensions["store"].config()
-    url = (config.get("sync") or {}).get("repo_url")
-    if not sync_logic.web_url(url):
-        url = sync_logic.remote_url(repo)
-    remote = {"url": url, "web_url": sync_logic.web_url(url)} if url else None
+    settings = _settings()
+    ok, checks = sync_logic.preconditions(_local_path(), settings["git_url"])
+    web = sync_logic.web_url(settings["repo_url"]) if settings["repo_url"] else None
+    remote = {"web_url": web} if web else None
     return jsonify({"ok": ok, "checks": checks, "remote": remote})
 
 
-@bp.route("/api/sync", methods=["POST"])
-def run_sync():
+@bp.route("/api/sync/jobs", methods=["POST"])
+def start_job():
     body = request.get_json(silent=True) or {}
     resolutions = body.get("resolutions")
     if resolutions is not None and not isinstance(resolutions, dict):
         return jsonify({"status": "invalid", "message": "resolutions 必须为对象"}), 400
-    result = sync_logic.sync(_repo_path(), _relpath(), resolutions=resolutions)
-    status = result.get("status")
-    code = 200 if status == "ok" else (400 if status == "invalid" else 409)
+
+    settings = _settings()
+    _prune()
+    local_path = _local_path()
+    with _JOBS_LOCK:
+        if _ACTIVE["id"]:
+            active = _JOBS.get(_ACTIVE["id"])
+            if active and active["state"] == "running":
+                return jsonify({"status": "busy",
+                                "message": "已有同步正在进行"}), 409
+            _ACTIVE["id"] = None
+        job = {
+            "id": uuid.uuid4().hex,
+            "state": "running",
+            "stage": "准备中…",
+            "progress": 0,
+            "result": None,
+            "cancel": threading.Event(),
+            "started": time.time(),
+        }
+        _JOBS[job["id"]] = job
+        _ACTIVE["id"] = job["id"]
+
+    worker = threading.Thread(
+        target=_run_job,
+        args=(job, settings["git_url"], settings["branch"], local_path,
+              settings["data_path"], resolutions),
+        daemon=True)
+    worker.start()
+    return jsonify({"ok": True, "job": _public(job)}), 202
+
+
+@bp.route("/api/sync/jobs/<job_id>", methods=["GET"])
+def job_state(job_id):
+    with _JOBS_LOCK:
+        job = _JOBS.get(job_id)
+        if not job:
+            return jsonify({"status": "missing",
+                            "message": "同步任务不存在"}), 404
+        return jsonify(_public(job))
+
+
+@bp.route("/api/sync/jobs/<job_id>/cancel", methods=["POST"])
+def cancel_job(job_id):
+    with _JOBS_LOCK:
+        job = _JOBS.get(job_id)
+        if not job:
+            return jsonify({"status": "missing",
+                            "message": "同步任务不存在"}), 404
+        if job["state"] == "running":
+            job["cancel"].set()
+            job["stage"] = "正在取消…"
+            return jsonify({"ok": True, "state": "cancelling"})
+        return jsonify({"ok": True, "state": job["state"]})
+
+
+@bp.route("/api/sync", methods=["POST"])
+def run_sync():
+    """Blocking variant kept for scripts; the UI uses the job endpoints."""
+    body = request.get_json(silent=True) or {}
+    resolutions = body.get("resolutions")
+    if resolutions is not None and not isinstance(resolutions, dict):
+        return jsonify({"status": "invalid", "message": "resolutions 必须为对象"}), 400
+
+    settings = _settings()
+    if not _RUN_LOCK.acquire(blocking=False):
+        return jsonify({"status": "busy", "message": "已有同步正在进行"}), 409
+    try:
+        result = sync_logic.sync(
+            _local_path(), branch=settings["branch"],
+            resolutions=resolutions, remote_path=settings["data_path"],
+            git_url=settings["git_url"])
+    finally:
+        _RUN_LOCK.release()
+    state = result.get("status")
+    code = 200 if state == "ok" else (400 if state == "invalid" else 409)
     return jsonify(result), code

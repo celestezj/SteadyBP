@@ -22,9 +22,17 @@ DEFAULT_CONFIG = {
     },
     "reference_lines": {"sys": [130, 140], "dia": [80, 90]},
     "targets": {"waist_lt": 90, "waist_goal": 85, "weight_drop": 2.0},
-    # Browsable address of the data repo, shown as a link on the sync page.
-    # The git remote is only a fallback when this is missing.
-    "sync": {"repo_url": "https://github.com/celestezj/SteadyBP-data"},
+    # data/ is its own git repository; its origin is the private data repo.
+    # Sync runs git only inside data/ and transfers only the event log, so the
+    # project checkout (code repo) is never touched. ``repo_url`` is the
+    # browsable link shown on the sync page; ``git_url`` is an optional fallback
+    # used only if data/ has no origin configured.
+    "sync": {
+        "repo_url": "https://github.com/celestezj/SteadyBP-data",
+        "git_url": "git@celestezj:celestezj/SteadyBP-data.git",
+        "branch": "main",
+        "data_path": "bp-log.jsonl",
+    },
 }
 
 

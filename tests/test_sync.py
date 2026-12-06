@@ -1,17 +1,21 @@
 import json
 import os
 import subprocess
+import tempfile
+import threading
 
 from app.core import logstore
 from app.core.events import make_reading
 from app.modules.sync import sync as sync_logic
 
+REMOTE = "bp-log.jsonl"
 
-def _git(args, cwd):
+
+def _git(args, cwd=None):
     return subprocess.run(
         ["git"] + args, cwd=cwd,
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        universal_newlines=True,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        encoding="utf-8", errors="replace",
     )
 
 
@@ -20,198 +24,298 @@ def _identity(repo):
     _git(["config", "user.name", "tester"], repo)
 
 
-def _append_event(repo, event):
-    path = os.path.join(repo, "data", "bp-log.jsonl")
-    with open(path, "a", encoding="utf-8") as fh:
-        fh.write(json.dumps(event) + "\n")
-
-
-def _commit(repo, message):
-    _git(["add", "data/bp-log.jsonl"], repo)
-    _git(["commit", "-m", message], repo)
-
-
 def _make_event(event_id, ts, arm="L", sys=120, dia=80):
     ev = make_reading(arm, sys, dia, event_id=event_id)
     ev["ts"] = ts
     return ev
 
 
-def test_sync_two_clones_union(tmpdir):
-    base = str(tmpdir)
-    bare = os.path.join(base, "remote.git")
-    os.makedirs(bare)
-    _git(["init", "--bare"], bare)
-
-    a = os.path.join(base, "a")
-    _git(["clone", bare, a], base)
-    _identity(a)
-    os.makedirs(os.path.join(a, "data"))
-    logstore.write_log(os.path.join(a, "data", "bp-log.jsonl"),
-                       [_make_event("A1", "2026-03-01T07:00:00")])
-    _commit(a, "init A1")
-    branch = _git(["rev-parse", "--abbrev-ref", "HEAD"], a).stdout.strip()
-    _git(["push", "-u", "origin", branch], a)
-
-    b = os.path.join(base, "b")
-    _git(["clone", bare, b], base)
-    _identity(b)
-
-    # A adds a second event and pushes.
-    _append_event(a, _make_event("A2", "2026-03-02T07:00:00", sys=125))
-    _commit(a, "A2")
-    _git(["push", "origin", branch], a)
-
-    # B adds a divergent event locally, does not push.
-    _append_event(b, _make_event("B1", "2026-03-03T07:00:00", arm="R", sys=130))
-    _commit(b, "B1")
-
-    result = sync_logic.sync(b, "data/bp-log.jsonl")
-    assert result["status"] == "ok", result
-    assert result["local_added"] == 1
-    assert result["remote_added"] == 1
-
-    ids = set(e["id"] for e in logstore.read_raw(os.path.join(b, "data", "bp-log.jsonl")))
-    assert set(["A1", "A2", "B1"]).issubset(ids)
-
-    # Remote should now contain B's event too (verify via git show).
-    show = _git(["show", branch + ":data/bp-log.jsonl"], bare)
-    remote_ids = set(json.loads(line)["id"] for line in show.stdout.splitlines() if line.strip())
-    assert set(["A1", "A2", "B1"]).issubset(remote_ids)
+def _bare(tmpdir, name="data-remote.git"):
+    path = os.path.join(str(tmpdir), name)
+    os.makedirs(path)
+    _git(["init", "--bare", "-q", path])
+    return path
 
 
-def test_precondition_no_remote(tmpdir):
-    repo = str(tmpdir.join("repo"))
-    os.makedirs(repo)
-    _git(["init"], repo)
-    ok, checks = sync_logic.preconditions(repo, "data/bp-log.jsonl")
-    assert ok is False
-    by_name = {c["check"]: c for c in checks}
-    assert by_name["remote"]["ok"] is False
+def _seed_remote(bare, tmpdir, files):
+    """Create a commit with ``files`` and push it to main in the bare repo."""
+    work = tempfile.mkdtemp(prefix="seed-", dir=str(tmpdir))
+    _git(["init", "-q"], work)
+    _identity(work)
+    for rel, content in files.items():
+        path = os.path.join(work, rel.replace("/", os.sep))
+        parent = os.path.dirname(path)
+        if parent and not os.path.isdir(parent):
+            os.makedirs(parent)
+        with open(path, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(content)
+    _git(["add", "-A"], work)
+    _git(["commit", "-m", "seed"], work)
+    _git(["push", bare, "HEAD:refs/heads/main"], work)
+    return work
 
 
-def test_precondition_data_ignored(tmpdir):
-    repo = str(tmpdir.join("repo"))
-    os.makedirs(os.path.join(repo, "data"))
-    _git(["init"], repo)
-    _git(["remote", "add", "origin", "https://example.invalid/x.git"], repo)
-    with open(os.path.join(repo, ".gitignore"), "w", encoding="utf-8") as fh:
-        fh.write("data/\n")
-    ok, checks = sync_logic.preconditions(repo, "data/bp-log.jsonl")
-    assert ok is False
-    by_name = {c["check"]: c for c in checks}
-    assert by_name["data"]["ok"] is False
+def _data_repo(tmpdir, name, events, remote, code_file=None):
+    """Create <tmp>/<name>/data as a standalone repo whose origin is ``remote``.
+
+    Project code (if any) sits beside ``data/``, never inside it.
+    """
+    root = os.path.join(str(tmpdir), name)
+    data = os.path.join(root, "data")
+    os.makedirs(data)
+    if code_file:
+        with open(os.path.join(root, code_file[0]), "w",
+                  encoding="utf-8", newline="\n") as fh:
+            fh.write(code_file[1])
+    _git(["init", "-q", "-b", "main"], data)
+    _identity(data)
+    logstore.write_log(os.path.join(data, "bp-log.jsonl"), events)
+    _git(["add", "-A"], data)
+    _git(["commit", "-m", "init"], data)
+    if remote:
+        _git(["remote", "add", "origin", remote], data)
+    return data
 
 
-def test_offline_keeps_local_data(tmpdir):
-    repo = str(tmpdir.join("repo"))
-    os.makedirs(os.path.join(repo, "data"))
-    _git(["init"], repo)
-    _identity(repo)
-    _git(["remote", "add", "origin", os.path.join(str(tmpdir), "does-not-exist.git")], repo)
-    logstore.write_log(os.path.join(repo, "data", "bp-log.jsonl"),
-                       [_make_event("L1", "2026-03-01T07:00:00")])
-    _commit(repo, "local only")
-
-    result = sync_logic.sync(repo, "data/bp-log.jsonl")
-    assert result["status"] in ("offline", "push_failed"), result
-    # Local data must be intact.
-    ids = set(e["id"] for e in logstore.read_raw(os.path.join(repo, "data", "bp-log.jsonl")))
-    assert "L1" in ids
+def _log_path(data):
+    return os.path.join(data, "bp-log.jsonl")
 
 
-def test_sync_conflict_pauses(tmpdir):
-    base = str(tmpdir)
-    bare = os.path.join(base, "remote.git")
-    os.makedirs(bare)
-    _git(["init", "--bare"], bare)
-
-    a = os.path.join(base, "a")
-    _git(["clone", bare, a], base)
-    _identity(a)
-    os.makedirs(os.path.join(a, "data"))
-    logstore.write_log(os.path.join(a, "data", "bp-log.jsonl"),
-                       [_make_event("dup", "2026-03-01T07:00:00", sys=120)])
-    _commit(a, "init")
-    branch = _git(["rev-parse", "--abbrev-ref", "HEAD"], a).stdout.strip()
-    _git(["push", "-u", "origin", branch], a)
-
-    b = os.path.join(base, "b")
-    _git(["clone", bare, b], base)
-    _identity(b)
-    # Same id, different content on the B side.
-    logstore.write_log(os.path.join(b, "data", "bp-log.jsonl"),
-                       [_make_event("dup", "2026-03-01T07:00:00", sys=140)])
-    _commit(b, "change dup")
-
-    result = sync_logic.sync(b, "data/bp-log.jsonl")
-    assert result["status"] == "conflict", result
-    assert result["conflicts"][0]["id"] == "dup"
+def _sync(data, **kwargs):
+    return sync_logic.sync(_log_path(data), **kwargs)
 
 
-def _conflict_clone(tmpdir):
-    base = str(tmpdir)
-    bare = os.path.join(base, "remote.git")
-    os.makedirs(bare)
-    _git(["init", "--bare"], bare)
-
-    a = os.path.join(base, "a")
-    _git(["clone", bare, a], base)
-    _identity(a)
-    os.makedirs(os.path.join(a, "data"))
-    logstore.write_log(os.path.join(a, "data", "bp-log.jsonl"),
-                       [_make_event("dup", "2026-03-01T07:00:00", sys=120)])
-    _commit(a, "init")
-    branch = _git(["rev-parse", "--abbrev-ref", "HEAD"], a).stdout.strip()
-    _git(["push", "-u", "origin", branch], a)
-
-    b = os.path.join(base, "b")
-    _git(["clone", bare, b], base)
-    _identity(b)
-    logstore.write_log(os.path.join(b, "data", "bp-log.jsonl"),
-                       [_make_event("dup", "2026-03-01T07:00:00", sys=140)])
-    _commit(b, "change dup")
-    return bare, b, branch
+def _local_ids(data):
+    return set(ev["id"] for ev in logstore.read_raw(_log_path(data)))
 
 
-def _event_by_id(repo, event_id):
-    for ev in logstore.read_raw(os.path.join(repo, "data", "bp-log.jsonl")):
+def _local_event(data, event_id):
+    for ev in logstore.read_raw(_log_path(data)):
         if ev["id"] == event_id:
             return ev
     return None
 
 
-def test_conflict_resolution_remote(tmpdir):
-    bare, b, branch = _conflict_clone(tmpdir)
-    first = sync_logic.sync(b, "data/bp-log.jsonl")
-    assert first["status"] == "conflict"
+def _remote_ids(bare):
+    show = _git(["show", "main:" + REMOTE], bare)
+    assert show.returncode == 0, show.stderr
+    return set(json.loads(line)["id"]
+               for line in show.stdout.splitlines() if line.strip())
 
-    result = sync_logic.sync(b, "data/bp-log.jsonl", resolutions={"dup": "remote"})
+
+def _remote_event(bare, event_id):
+    show = _git(["show", "main:" + REMOTE], bare)
+    assert show.returncode == 0, show.stderr
+    for line in show.stdout.splitlines():
+        if not line.strip():
+            continue
+        ev = json.loads(line)
+        if ev["id"] == event_id:
+            return ev
+    return None
+
+
+def _remote_files(bare):
+    out = _git(["ls-tree", "-r", "--name-only", "main"], bare)
+    assert out.returncode == 0, out.stderr
+    return set(out.stdout.split())
+
+
+def test_sync_pushes_data_only_and_preserves_remote_files(tmpdir):
+    bare = _bare(tmpdir)
+    _seed_remote(bare, tmpdir, {"README.md": "keep\n"})
+    data = _data_repo(
+        tmpdir, "project",
+        [_make_event("A1", "2026-03-01T07:00:00"),
+         _make_event("A2", "2026-03-02T07:00:00")],
+        bare, code_file=("app.py", "print('code')\n"))
+
+    result = _sync(data)
     assert result["status"] == "ok", result
-    assert _event_by_id(b, "dup")["sys"] == 120
+    assert result["local_added"] == 2
+    assert result["remote_added"] == 0
+    assert _remote_ids(bare) == {"A1", "A2"}
 
-    show = _git(["show", branch + ":data/bp-log.jsonl"], bare)
-    remote_ids = set(json.loads(line)["id"] for line in show.stdout.splitlines() if line.strip())
-    assert "dup" in remote_ids
+    files = _remote_files(bare)
+    assert REMOTE in files
+    assert "README.md" in files          # unrelated remote files survive
+    assert "app.py" not in files         # project code is never pushed
+    assert "data/bp-log.jsonl" not in files
+    # code repo (the outer checkout) is untouched by sync
+    assert not os.path.isdir(os.path.join(os.path.dirname(data), ".git"))
+    assert os.path.isfile(os.path.join(os.path.dirname(data), "app.py"))
 
 
-def test_conflict_resolution_local(tmpdir):
-    bare, b, branch = _conflict_clone(tmpdir)
-    first = sync_logic.sync(b, "data/bp-log.jsonl")
-    assert first["status"] == "conflict"
+def test_two_devices_union(tmpdir):
+    bare = _bare(tmpdir)
+    a = _data_repo(tmpdir, "a", [_make_event("A1", "2026-03-01T07:00:00")], bare)
+    b = _data_repo(tmpdir, "b", [_make_event("B1", "2026-03-02T07:00:00", arm="R")],
+                   bare)
 
-    result = sync_logic.sync(b, "data/bp-log.jsonl", resolutions={"dup": "local"})
+    assert _sync(a)["status"] == "ok"
+
+    result = _sync(b)
     assert result["status"] == "ok", result
-    assert _event_by_id(b, "dup")["sys"] == 140
+    assert result["local_added"] == 1
+    assert result["remote_added"] == 1
+    assert _local_ids(b) == {"A1", "B1"}
+
+    logstore.append_event(_log_path(a),
+                          _make_event("A2", "2026-03-03T07:00:00", sys=125))
+    result = _sync(a)
+    assert result["status"] == "ok", result
+    assert _local_ids(a) == {"A1", "A2", "B1"}
+    assert _remote_ids(bare) == {"A1", "A2", "B1"}
 
 
-def test_conflict_resolution_invalid_value(tmpdir):
-    bare, b, branch = _conflict_clone(tmpdir)
-    assert sync_logic.sync(b, "data/bp-log.jsonl")["status"] == "conflict"
+def test_conflict_pauses_then_resolves_remote(tmpdir):
+    bare = _bare(tmpdir)
+    ts = "2026-03-01T07:00:00"
+    remote_event = _make_event("dup", ts, sys=120)
+    _seed_remote(bare, tmpdir, {
+        REMOTE: json.dumps(remote_event, ensure_ascii=False) + "\n",
+    })
+    data = _data_repo(tmpdir, "p", [_make_event("dup", ts, sys=140)], bare)
 
-    result = sync_logic.sync(b, "data/bp-log.jsonl", resolutions={"dup": "mine"})
+    result = _sync(data)
+    assert result["status"] == "conflict", result
+    assert result["conflicts"][0]["id"] == "dup"
+    assert _local_event(data, "dup")["sys"] == 140
+    assert _remote_event(bare, "dup")["sys"] == 120
+
+    result = _sync(data, resolutions={"dup": "remote"})
+    assert result["status"] == "ok", result
+    assert _local_event(data, "dup")["sys"] == 120
+    assert _remote_event(bare, "dup")["sys"] == 120
+
+
+def test_conflict_resolution_local_wins(tmpdir):
+    bare = _bare(tmpdir)
+    ts = "2026-03-01T07:00:00"
+    _seed_remote(bare, tmpdir, {
+        REMOTE: json.dumps(_make_event("dup", ts, sys=120), ensure_ascii=False) + "\n",
+    })
+    data = _data_repo(tmpdir, "p", [_make_event("dup", ts, sys=140)], bare)
+
+    assert _sync(data)["status"] == "conflict"
+    result = _sync(data, resolutions={"dup": "local"})
+    assert result["status"] == "ok", result
+    assert _local_event(data, "dup")["sys"] == 140
+    assert _remote_event(bare, "dup")["sys"] == 140
+
+
+def test_invalid_resolution_value(tmpdir):
+    bare = _bare(tmpdir)
+    ts = "2026-03-01T07:00:00"
+    _seed_remote(bare, tmpdir, {
+        REMOTE: json.dumps(_make_event("dup", ts, sys=120), ensure_ascii=False) + "\n",
+    })
+    data = _data_repo(tmpdir, "p", [_make_event("dup", ts, sys=140)], bare)
+
+    assert _sync(data)["status"] == "conflict"
+    result = _sync(data, resolutions={"dup": "mine"})
     assert result["status"] == "invalid", result
     assert result["bad"] == ["dup"]
+
+
+def test_offline_keeps_local_data(tmpdir):
+    missing = os.path.join(str(tmpdir), "missing.git")
+    data = _data_repo(tmpdir, "p", [_make_event("L1", "2026-03-01T07:00:00")],
+                      missing)
+    result = _sync(data)
+    assert result["status"] == "offline", result
+    assert _local_ids(data) == {"L1"}
+
+
+def test_missing_origin_blocks(tmpdir):
+    data = _data_repo(tmpdir, "p", [_make_event("L1", "2026-03-01T07:00:00")], None)
+    result = _sync(data)
+    assert result["status"] == "blocked", result
+    assert _local_ids(data) == {"L1"}
+
+
+def test_not_a_standalone_repo_blocks(tmpdir):
+    plain = os.path.join(str(tmpdir), "plain")
+    os.makedirs(plain)
+    logstore.write_log(os.path.join(plain, "bp-log.jsonl"),
+                       [_make_event("L1", "2026-03-01T07:00:00")])
+    result = sync_logic.sync(os.path.join(plain, "bp-log.jsonl"), git_url="x")
+    assert result["status"] == "blocked", result
+    checks = {c["check"]: c for c in result["checks"]}
+    assert checks["repo"]["ok"] is False
+
+
+def test_progress_reports_stages(tmpdir):
+    bare = _bare(tmpdir)
+    _seed_remote(bare, tmpdir, {
+        REMOTE: json.dumps(_make_event("A1", "2026-03-01T07:00:00"),
+                           ensure_ascii=False) + "\n",
+    })
+    data = _data_repo(tmpdir, "p", [
+        _make_event("A1", "2026-03-01T07:00:00"),
+        _make_event("B1", "2026-03-02T07:00:00", arm="R"),
+    ], bare)
+    seen = []
+    result = _sync(data, progress=lambda s, p: seen.append((s, p)))
+    assert result["status"] == "ok", result
+    assert seen[0][1] <= 5
+    assert seen[-1] == ("同步完成", 100)
+    assert any("拉取" in stage for stage, _ in seen)
+    assert any("推送" in stage for stage, _ in seen)
+
+
+def test_cancel_before_write_leaves_local_unchanged(tmpdir):
+    bare = _bare(tmpdir)
+    _seed_remote(bare, tmpdir, {
+        REMOTE: json.dumps(_make_event("A1", "2026-03-01T07:00:00"),
+                           ensure_ascii=False) + "\n",
+    })
+    data = _data_repo(tmpdir, "p", [_make_event("B1", "2026-03-02T07:00:00")], bare)
+    cancel = threading.Event()
+
+    def progress(stage, _pct):
+        if stage == "合并事件":
+            cancel.set()
+
+    result = _sync(data, progress=progress, cancel=cancel)
+    assert result["status"] == "cancelled", result
+    assert result["local_changed"] is False
+    assert _local_ids(data) == {"B1"}
+    assert _remote_ids(bare) == {"A1"}
+
+
+def test_cancel_after_write_keeps_merged_local_log(tmpdir):
+    bare = _bare(tmpdir)
+    _seed_remote(bare, tmpdir, {
+        REMOTE: json.dumps(_make_event("A1", "2026-03-01T07:00:00"),
+                           ensure_ascii=False) + "\n",
+    })
+    data = _data_repo(tmpdir, "p", [_make_event("B1", "2026-03-02T07:00:00")], bare)
+    cancel = threading.Event()
+
+    def progress(stage, _pct):
+        if stage == "写入本地日志":
+            cancel.set()
+
+    result = _sync(data, progress=progress, cancel=cancel)
+    assert result["status"] == "cancelled", result
+    assert result["local_changed"] is True
+    assert _local_ids(data) == {"A1", "B1"}
+    assert _remote_ids(bare) == {"A1"}
+
+
+def test_preconditions_require_origin(tmpdir):
+    data = _data_repo(tmpdir, "p", [], None)
+    ok, checks = sync_logic.preconditions(_log_path(data))
+    assert ok is False
+    by_name = {c["check"]: c for c in checks}
+    assert by_name["remote"]["ok"] is False
+    assert by_name["repo"]["ok"] is True
+
+    ok, checks = sync_logic.preconditions(
+        _log_path(data), "git@example.invalid:me/data.git")
+    assert ok is True
+    assert all(c["ok"] for c in checks)
 
 
 def test_web_url_conversions():
@@ -229,24 +333,9 @@ def test_web_url_conversions():
     assert sync_logic.web_url(None) is None
 
 
-def test_remote_url_reads_origin(tmpdir):
-    repo = str(tmpdir.join("repo"))
-    os.makedirs(repo)
-    _git(["init"], repo)
-    _git(["remote", "add", "origin", "git@github.com:me/steady.git"], repo)
-    assert sync_logic.remote_url(repo) == "git@github.com:me/steady.git"
-    assert sync_logic.web_url(sync_logic.remote_url(repo)) == \
-        "https://github.com/me/steady"
-
-
-def test_remote_url_without_remote(tmpdir):
-    repo = str(tmpdir.join("repo"))
-    os.makedirs(repo)
-    _git(["init"], repo)
-    assert sync_logic.remote_url(repo) is None
-
-
 def test_token_scrubbed(monkeypatch):
     monkeypatch.setenv("STEADYBP_GIT_TOKEN", "secret-token-xyz")
     from app.modules.sync.sync import _scrub
     assert _scrub("fatal: secret-token-xyz rejected") == "fatal: *** rejected"
+    assert _scrub("fatal: https://user:secret@github.com/x") == \
+        "fatal: https://***@github.com/x"

@@ -715,6 +715,133 @@
     return ev.type + " " + ev.ts;
   }
 
+  var syncView = null;
+  var syncJob = null;
+  var syncPoll = null;
+
+  function setSyncStage(stage, pct) {
+    var mask = document.getElementById("sync-mask");
+    if (!mask) { return; }
+    var label = mask.querySelector("#sync-stage");
+    if (label) { label.textContent = stage || "同步中…"; }
+    var fill = mask.querySelector("#sync-progress-fill");
+    if (fill && typeof pct === "number" && isFinite(pct)) {
+      fill.style.width = Math.max(0, Math.min(100, pct)) + "%";
+    }
+  }
+
+  function closeSyncModal() {
+    if (syncPoll) { clearInterval(syncPoll); syncPoll = null; }
+    syncJob = null;
+    var mask = document.getElementById("sync-mask");
+    if (mask && mask.parentNode) { mask.parentNode.removeChild(mask); }
+  }
+
+  function openSyncModal() {
+    closeSyncModal();
+    var mask = document.createElement("div");
+    mask.id = "sync-mask";
+    mask.className = "sync-mask";
+    mask.innerHTML =
+      '<div class="sync-dialog" role="dialog" aria-modal="true" aria-labelledby="sync-title">' +
+        '<h3 id="sync-title">正在同步数据</h3>' +
+        '<div class="sync-stage" id="sync-stage">准备中…</div>' +
+        '<div class="sync-progress"><div class="sync-progress-fill" id="sync-progress-fill"></div></div>' +
+        '<p class="sync-note">只同步 data/ 独立仓库（origin 指向私有数据仓库）中的事件日志，' +
+          '不会提交或推送项目代码。取消会在当前步骤结束后生效，不会损坏仓库。</p>' +
+        '<div class="sync-actions"><button class="ghost" id="sync-cancel">取消</button></div>' +
+      '</div>';
+    document.body.appendChild(mask);
+    mask.querySelector("#sync-cancel").addEventListener("click", function () {
+      if (!syncJob) { return; }
+      var btn = this;
+      btn.disabled = true;
+      btn.textContent = "正在取消…";
+      apiPost("/api/sync/jobs/" + encodeURIComponent(syncJob) + "/cancel", {})
+        .then(function (res) {
+          if (!res.ok) {
+            btn.disabled = false;
+            btn.textContent = "取消";
+            toast((res.data && res.data.message) || "取消失败", true);
+            return;
+          }
+          setSyncStage("正在取消…");
+        }).catch(function () {
+          btn.disabled = false;
+          btn.textContent = "取消";
+          toast("无法连接本地服务", true);
+        });
+    });
+  }
+
+  function finishSync(result) {
+    var el2 = syncView ? syncView.querySelector("#sync-result") : null;
+    if (!el2) { return; }
+    if (result.status === "ok") {
+      renderSyncResult(el2, result);
+      toast("同步完成");
+    } else if (result.status === "conflict") {
+      renderConflicts(el2, result.conflicts || []);
+      toast("存在冲突，已暂停", true);
+    } else if (result.status === "cancelled") {
+      el2.innerHTML = "<div class='checkitem'>" +
+        escapeHtml(result.message || "已取消同步") + "</div>";
+      toast("已取消同步");
+    } else {
+      el2.innerHTML = "<div class='checkitem'>" +
+        escapeHtml(result.message || "同步中止") + "</div>";
+      toast(result.message || "同步中止", true);
+    }
+  }
+
+  function pollSyncJob() {
+    var misses = 0;
+    syncPoll = setInterval(function () {
+      var jobId = syncJob;
+      if (!jobId) { return; }
+      apiGet("/api/sync/jobs/" + encodeURIComponent(jobId))
+        .then(function (res) {
+          if (!res.ok || !res.data || !res.data.id) {
+            misses += 1;
+            return;
+          }
+          misses = 0;
+          var job = res.data;
+          setSyncStage(job.stage, job.progress);
+          if (job.state !== "running") {
+            var result = job.result || {};
+            closeSyncModal();
+            finishSync(result);
+          }
+        }).catch(function () { misses += 1; });
+      if (misses >= 6) {
+        closeSyncModal();
+        toast("无法获取同步进度，请检查本地服务", true);
+      }
+    }, 400);
+  }
+
+  function startSync(resolutions) {
+    if (syncJob) { return; }
+    syncView = viewEls["sync"] || syncView;
+    openSyncModal();
+    setSyncStage("准备中…", 0);
+    var payload = resolutions ? { resolutions: resolutions } : {};
+    apiPost("/api/sync/jobs", payload).then(function (res) {
+      if (!res.ok || !res.data || !res.data.job) {
+        closeSyncModal();
+        toast((res.data && res.data.message) || "同步启动失败", true);
+        return;
+      }
+      syncJob = res.data.job.id;
+      setSyncStage(res.data.job.stage || "准备中…", res.data.job.progress || 0);
+      pollSyncJob();
+    }).catch(function () {
+      closeSyncModal();
+      toast("无法连接本地服务，同步未启动", true);
+    });
+  }
+
   function renderConflicts(el2, conflicts) {
     var html = "<div class='checkitem'>检测到 " + conflicts.length +
       " 处同 id 冲突，已暂停自动合并，请逐条裁决。</div><div class='conflicts'>";
@@ -735,28 +862,23 @@
         var checked = row.querySelector("input[type=radio]:checked");
         resolutions[row.dataset.id] = checked ? checked.value : "local";
       });
-      toast("正在合并…");
-      apiPost("/api/sync", { resolutions: resolutions }).then(function (res) {
-        renderSyncResult(el2, res.data);
-      });
+      startSync(resolutions);
     });
   }
 
   function renderSyncResult(el2, d) {
     if (d.status === "ok") {
-      el2.innerHTML = "<div class='checkitem done'>同步完成：本地新增 " + d.local_added +
-        " 条，远端新增 " + d.remote_added + " 条</div>";
-      toast("同步完成");
+      el2.innerHTML = "<div class='checkitem done'>同步完成：推送 " + d.local_added +
+        " 条，拉取 " + d.remote_added + " 条</div>";
     } else if (d.status === "conflict") {
       renderConflicts(el2, d.conflicts);
-      toast("存在冲突，已暂停", true);
     } else {
       el2.innerHTML = "<div class='checkitem'>" + escapeHtml(d.message || "同步中止") + "</div>";
-      toast(d.message || "同步中止", true);
     }
   }
 
   function renderSync(el) {
+    syncView = el;
     el.innerHTML =
       '<div class="card"><h2>同步<span id="sync-repo-link"></span></h2>' +
       '<div id="sync-status" class="muted">检查前置条件…</div>' +
@@ -778,10 +900,7 @@
       }
     });
     el.querySelector("#sync-run").addEventListener("click", function () {
-      toast("同步中…");
-      apiPost("/api/sync", {}).then(function (res) {
-        renderSyncResult(el.querySelector("#sync-result"), res.data);
-      });
+      startSync(null);
     });
   }
 
