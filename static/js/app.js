@@ -815,6 +815,7 @@
           escapeHtml(status.date) + "</h3>" +
           "<button type='button' class='sync-close' id='ck-detail-close' " +
             "aria-label='关闭'>×</button></div>" +
+        "<div class='ck-detail-body'>" +
         "<div class='ck-detail-sum'>" +
           (status.achieved ? "必做全部完成" : "必做项未全部完成") +
           " · 共完成 " + status.done.length + " 项 · 分值 " +
@@ -832,7 +833,7 @@
             escapeHtml(it.label) + "</label>";
         });
       });
-      html += "</div>";
+      html += "</div></div>";
       var mask = document.createElement("div");
       mask.className = "modal-mask";
       mask.innerHTML = html;
@@ -846,10 +847,11 @@
       document.body.style.overflow = "hidden";
       function onWheel(ev) {
         var dlg = mask.firstElementChild;
-        if (dlg && dlg.contains(ev.target)) {
-          var max = dlg.scrollHeight - dlg.clientHeight;
-          if (max > 0 && ((ev.deltaY < 0 && dlg.scrollTop > 0) ||
-                          (ev.deltaY > 0 && dlg.scrollTop < max))) {
+        var body = dlg && dlg.querySelector(".ck-detail-body");
+        if (body && body.contains(ev.target)) {
+          var max = body.scrollHeight - body.clientHeight;
+          if (max > 0 && ((ev.deltaY < 0 && body.scrollTop > 0) ||
+                          (ev.deltaY > 0 && body.scrollTop < max))) {
             return;
           }
         }
