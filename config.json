@@ -7,6 +7,15 @@
     "bonus": 2,
     "weekly": 1
   },
+  "checkin_streak_bonus": {
+    "a1": 3,
+    "a2": 6,
+    "a3": 12,
+    "a4": 24,
+    "a5": 48,
+    "a6": 8,
+    "a7": 60
+  },
   "checkin_items": [
     {
       "id": "bp_am_pm",

@@ -276,6 +276,10 @@
   var ckHistoryDays = [];
   var ckHistoryChart = null;
   var ckHistoryResize = null;
+  var ckScoreCfg = {
+    weights: { must: 3, bonus: 2, weekly: 1 },
+    streak_bonus: { a1: 3, a2: 6, a3: 12, a4: 24, a5: 48, a6: 8, a7: 60 }
+  };
 
   function ckPad(n) { return (n < 10 ? "0" : "") + n; }
 
@@ -363,17 +367,23 @@
           toast(histRes.data.error || "历史分值加载失败", true);
           return;
         }
-        renderCkHistory(el, histRes.data.days);
+        renderCkHistory(el, histRes.data.days, {
+          weights: histRes.data.weights,
+          streak_bonus: histRes.data.streak_bonus
+        });
       }, function () { toast("历史分值加载失败", true); });
     }, function () { toast("打卡数据加载失败", true); });
   }
 
   function renderCkStats(el, status) {
+    var bonus = Number(status.bonus) || 0;
+    var total = (Number(status.score) || 0) + bonus;
     el.querySelector("#ck-stats").innerHTML =
       "<div class='stat'>达标 <b>" + (status.achieved ? "是" : "否") + "</b></div>" +
       "<div class='stat'>连续 <b>" + status.streak + "</b> 天</div>" +
       "<div class='stat'>今日完成 <b>" + status.done.length + "</b> 项</div>" +
-      "<div class='stat'>今日分值 <b>" + ckFmtScore(status.score) + "</b></div>" +
+      "<div class='stat'>今日分值 <b>" + ckFmtScore(total) + "</b></div>" +
+      "<div class='stat'>奖励 <b>" + ckFmtScore(bonus) + "</b></div>" +
       "<div class='stat'>日期 <b>" + escapeHtml(status.date) + "</b></div>";
   }
 
@@ -437,27 +447,35 @@
   }
 
   function ckHistoryStatus(day) {
-    if (!day.doneCount) { return "未打卡"; }
+    if (!day.done_count && !day.doneCount) { return "未打卡"; }
     return day.achieved ? "达标" : "未达标";
+  }
+
+  function ckDayTotal(day) {
+    return (Number(day.score) || 0) + (Number(day.bonus) || 0);
   }
 
   function ckHistoryOption(days, big) {
     var dates = days.map(function (d) { return d.date; });
-    var data = days.map(function (d) {
+    var baseData = days.map(function (d) {
       var color = "transparent";
-      if (d.score > 0) { color = d.achieved ? "#1a9850" : "#3a8ee6"; }
-      return {
-        value: d.score,
-        date: d.date,
-        achieved: d.achieved,
-        doneCount: d.done_count,
-        itemStyle: { color: color }
-      };
+      if (d.score > 0) {
+        color = d.achieved ? "#2f7dd0" : "#9ccdf5";
+      }
+      return { value: d.score, itemStyle: { color: color } };
+    });
+    var bonusData = days.map(function (d) {
+      var value = d.bonus || 0;
+      return { value: value,
+               itemStyle: { color: value > 0 ? "#1a9850" : "transparent" } };
     });
     var option = {
       animation: false,
+      legend: big
+        ? { top: 0, data: ["基础分", "奖励分"] }
+        : { show: false },
       grid: big
-        ? { left: 48, right: 18, top: 16, bottom: 56 }
+        ? { left: 48, right: 18, top: 26, bottom: 56 }
         : { left: 32, right: 4, top: 6, bottom: 20 },
       xAxis: {
         type: "category",
@@ -476,8 +494,18 @@
       },
       series: [{
         type: "bar",
-        name: "分值",
-        data: data,
+        name: "基础分",
+        stack: "total",
+        itemStyle: { color: "#2f7dd0" },
+        data: baseData,
+        barMaxWidth: big ? 22 : 6,
+        silent: !big
+      }, {
+        type: "bar",
+        name: "奖励分",
+        stack: "total",
+        itemStyle: { color: "#1a9850" },
+        data: bonusData,
         barMaxWidth: big ? 22 : 6,
         silent: !big
       }]
@@ -492,9 +520,11 @@
       formatter: function (params) {
         var p = params && params[0];
         if (!p) { return ""; }
-        var d = p.data || {};
-        return "<b>" + p.name + "</b><br/>分值：" +
-          ckFmtScore(p.value) + "<br/>" + ckHistoryStatus(d);
+        var d = days[p.dataIndex] || {};
+        return "<b>" + p.name + "</b><br/>基础分：" +
+          ckFmtScore(d.score) + "<br/>奖励分：" +
+          ckFmtScore(d.bonus) + "<br/>合计：" +
+          ckFmtScore(ckDayTotal(d)) + "<br/>" + ckHistoryStatus(d);
       }
     };
     var n = days.length;
@@ -507,8 +537,11 @@
     return option;
   }
 
-  function renderCkHistory(el, days) {
+  function renderCkHistory(el, days, cfg) {
     ckHistoryDays = days || [];
+    if (cfg && cfg.weights && cfg.streak_bonus) {
+      ckScoreCfg = cfg;
+    }
     var host = el.querySelector("#ck-history-chart");
     if (!host) { return; }
     if (!ckHistoryDays.length) {
@@ -532,6 +565,62 @@
     ckHistoryChart.resize();
   }
 
+  function ckHelpHtml() {
+    var w = ckScoreCfg.weights || {};
+    var a = ckScoreCfg.streak_bonus || {};
+    var must = ckFmtScore(w.must);
+    var bonus = ckFmtScore(w.bonus);
+    var weekly = ckFmtScore(w.weekly);
+    var a1 = ckFmtScore(a.a1);
+    var a2 = ckFmtScore(a.a2);
+    var a3 = ckFmtScore(a.a3);
+    var a4 = ckFmtScore(a.a4);
+    var a5 = ckFmtScore(a.a5);
+    var a6 = ckFmtScore(a.a6);
+    var a7 = ckFmtScore(a.a7);
+    var day9 = ckFmtScore(Number(a.a1) + 2);
+    return "<div class='ck-help-head'><h4>计分规则</h4>" +
+        "<button type='button' class='ck-help-close' aria-label='关闭'>×</button>" +
+      "</div>" +
+      "<h5>基础分</h5>" +
+      "<ul>" +
+        "<li>每完成一个打卡项，按分组权重计分：必做 <b>" + must +
+          "</b> 分、加分 <b>" + bonus + "</b> 分、每周 <b>" + weekly +
+          "</b> 分。</li>" +
+        "<li>当天完成项的分值相加即为基础分；必做项全部完成才算「达标」，" +
+          "部分完成为「未达标」。</li>" +
+      "</ul>" +
+      "<h5>奖励分（连续达标）</h5>" +
+      "<ul>" +
+        "<li>连续达标指连续多天每天都达标；任何一天未达标（含部分打卡或" +
+          "空白日），当天奖励为 <b>0</b>，次日从第 1 天重新计算。</li>" +
+        "<li>连续第 1–6 天：<b>0</b> 分；第 7 天：<b>+" + a1 +
+          "</b> 分。</li>" +
+        "<li>第 8 天起，每天在上一天基础上累加当日斜率：第 1 年每天 " +
+          "<b>+1</b>，满 1 年后每天 <b>+2</b>，第 3 年起每天 <b>+3</b>，" +
+          "之后每满 1 年再 +1（例如第 9 天累计奖励 = " + a1 +
+          " + 1 + 1 = " + day9 + " 分）。</li>" +
+        "<li>里程碑按自然日历从连续起点起算，达成当天额外叠加：满 1 个月 " +
+          "<b>+" + a2 + "</b> 分、满 3 个月 <b>+" + a3 +
+          "</b> 分、满 6 个月 <b>+" + a4 + "</b> 分、满 12 个月（1 年）" +
+          "<b>+" + a5 + "</b> 分。</li>" +
+        "<li>满 1 年后，每满 1 个自然月再 <b>+" + a6 +
+          "</b> 分，每满 1 个自然年再 <b>+" + a7 +
+          "</b> 分；同一天同时满足则两项叠加。</li>" +
+        "<li>奖励分按天累计记录，因此柱状图中绿色部分会随连续天数升高，" +
+          "断签后归零。</li>" +
+      "</ul>" +
+      "<h5>图表</h5>" +
+      "<ul>" +
+        "<li>底部蓝色为当天基础分：<span class='ck-swatch ok'></span>" +
+          "深蓝 = 达标，<span class='ck-swatch part'></span>浅蓝 = 部分完成。</li>" +
+        "<li>顶部绿色为当天累计奖励分：<span class='ck-swatch bonus'></span>" +
+          "绿色 = 有奖励。</li>" +
+      "</ul>" +
+      "<p class='ck-help-note muted'>数值取自当前配置，可在项目根 " +
+        "config.json 的 checkin_weights 与 checkin_streak_bonus 中调整。</p>";
+  }
+
   function openCkHistoryZoom() {
     if (!ckHistoryDays.length) { return; }
     if (document.querySelector(".chart-zoom-mask")) { return; }
@@ -540,38 +629,73 @@
     var panel = document.createElement("div");
     panel.className = "chart-zoom";
     var title = document.createElement("h3");
-    title.textContent = "历史打卡分值";
+    title.className = "ck-zoom-title";
+    title.innerHTML = "<span>历史打卡分值</span>" +
+      "<button type='button' class='ck-help-toggle' title='查看计分规则'" +
+      " aria-label='查看计分规则' aria-expanded='false'>?</button>";
+    var helpBtn = title.querySelector(".ck-help-toggle");
+    var help = document.createElement("div");
+    help.className = "ck-help";
+    help.hidden = true;
+    help.innerHTML = ckHelpHtml();
     var readout = document.createElement("div");
     readout.className = "ck-zoom-readout muted";
     readout.textContent = "悬停查看日期与分值，单击固定显示";
     var box = document.createElement("div");
     box.className = "chart-box";
     panel.appendChild(title);
+    panel.appendChild(help);
     panel.appendChild(readout);
     panel.appendChild(box);
     mask.appendChild(panel);
     document.body.appendChild(mask);
 
+    var prevHtmlOverflow = document.documentElement.style.overflow;
+    var prevBodyOverflow = document.body.style.overflow;
+    document.documentElement.style.overflow = "hidden";
+    document.body.style.overflow = "hidden";
+
     var chart = echarts.init(box);
     chart.setOption(ckHistoryOption(ckHistoryDays, true), true);
     chart.resize();
     chart.on("click", function (params) {
-      var d = params && params.data;
+      if (!params || params.dataIndex == null) { return; }
+      var d = ckHistoryDays[params.dataIndex];
       if (!d) { return; }
-      readout.textContent = d.date + " · 分值 " + ckFmtScore(params.value) +
+      readout.textContent = d.date +
+        " · 基础 " + ckFmtScore(d.score) +
+        " · 奖励 " + ckFmtScore(d.bonus) +
+        " · 合计 " + ckFmtScore(ckDayTotal(d)) +
         " · " + ckHistoryStatus(d);
       readout.className = "ck-zoom-readout";
     });
 
     var onResize = function () { chart.resize(); };
     window.addEventListener("resize", onResize);
+    function setHelp(open) {
+      help.hidden = !open;
+      helpBtn.setAttribute("aria-expanded", open ? "true" : "false");
+    }
+    helpBtn.addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      setHelp(help.hidden);
+    });
+    help.querySelector(".ck-help-close").addEventListener("click", function () {
+      setHelp(false);
+    });
     function close() {
       window.removeEventListener("resize", onResize);
       document.removeEventListener("keydown", onKey);
       chart.dispose();
       if (mask.parentNode) { mask.parentNode.removeChild(mask); }
+      document.documentElement.style.overflow = prevHtmlOverflow;
+      document.body.style.overflow = prevBodyOverflow;
     }
-    function onKey(ev) { if (ev.key === "Escape") { close(); } }
+    function onKey(ev) {
+      if (ev.key !== "Escape") { return; }
+      if (!help.hidden) { setHelp(false); return; }
+      close();
+    }
     mask.addEventListener("click", function (ev) {
       if (ev.target === mask) { close(); }
     });
@@ -694,7 +818,10 @@
         "<div class='ck-detail-sum'>" +
           (status.achieved ? "必做全部完成" : "必做项未全部完成") +
           " · 共完成 " + status.done.length + " 项 · 分值 " +
-          ckFmtScore(status.score) + "</div>";
+          ckFmtScore((Number(status.score) || 0) +
+                     (Number(status.bonus) || 0)) +
+          "（基础 " + ckFmtScore(status.score) +
+          " + 奖励 " + ckFmtScore(status.bonus) + "）</div>";
       ["must", "bonus", "weekly"].forEach(function (g) {
         html += "<div class='group-title'>" + groupNames[g] + "</div>";
         (status.groups[g] || []).forEach(function (it) {

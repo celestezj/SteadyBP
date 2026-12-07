@@ -168,6 +168,7 @@ button.primary:disabled { opacity: .5; cursor: not-allowed; }
 .chart-zoom {
   width: 80vw;
   height: 80vh;
+  position: relative;
   background: #fff;
   border-radius: 12px;
   padding: 14px 18px 18px;
@@ -177,6 +178,43 @@ button.primary:disabled { opacity: .5; cursor: not-allowed; }
 }
 .chart-zoom h3 { font-size: 14px; margin: 0 0 8px; color: #445; }
 .chart-zoom .chart-box { flex: 1 1 auto; width: 100%; height: auto; min-height: 0; }
+.ck-zoom-title { display: flex; align-items: center; gap: 6px; }
+.ck-help-toggle {
+  width: 18px; height: 18px; padding: 0;
+  border: 1px solid #9ccdf5; border-radius: 50%;
+  background: #eef5ff; color: #2f7dd0;
+  font-size: 12px; font-weight: 700; line-height: 1; cursor: pointer;
+}
+.ck-help-toggle:hover { background: #d8ecff; }
+.ck-help {
+  position: absolute; top: 42px; right: 24px;
+  width: min(460px, 86vw); max-height: 72%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: #fff; border: 1px solid #d8ecff; border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .18);
+  padding: 14px 18px; z-index: 5;
+  font-size: 13px; line-height: 1.65; color: #23303b;
+}
+.ck-help[hidden] { display: none; }
+.ck-help-head { display: flex; align-items: center; justify-content: space-between; }
+.ck-help h4 { margin: 0 0 6px; font-size: 14px; color: #2f7dd0; }
+.ck-help h5 { margin: 12px 0 4px; font-size: 13px; color: #445; }
+.ck-help ul { margin: 4px 0; padding-left: 18px; }
+.ck-help li { margin: 3px 0; }
+.ck-help-close {
+  border: none; background: none; color: #8a99a8;
+  font-size: 18px; line-height: 1; cursor: pointer; padding: 0 2px;
+}
+.ck-help-close:hover { color: #c0392b; }
+.ck-help-note { margin: 10px 0 0; font-size: 12px; }
+.ck-swatch {
+  display: inline-block; width: 10px; height: 10px;
+  border-radius: 2px; margin: 0 4px 0 2px; vertical-align: -1px;
+}
+.ck-swatch.ok { background: #2f7dd0; }
+.ck-swatch.part { background: #9ccdf5; }
+.ck-swatch.bonus { background: #1a9850; }
 .drill { background: #fff; border-radius: 10px; padding: 16px; margin-top: 16px; }
 .drill h3 { margin: 0 0 10px; font-size: 15px; }
 .drill table { width: 100%; border-collapse: collapse; font-size: 13px; }

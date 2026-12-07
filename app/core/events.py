@@ -2,7 +2,8 @@
 
 Five event types are defined: ``reading`` (single blood-pressure measurement),
 ``habit`` (a day's check-in snapshot: ``items`` catalog ids, the ``done``
-subset, the recorded ``achieved`` flag and the weighted ``score``),
+subset, the recorded ``achieved`` flag, the weighted ``score`` and the
+streak ``bonus``),
 ``checkin_item`` (legacy
 add/remove of a check-in item, still read
 to reconstruct pre-snapshot days), ``body`` (weight / waist) and ``retract``
@@ -120,13 +121,14 @@ def make_reading(arm, sys, dia, hr=None, ts=None, event_id=None):
     return ev
 
 
-def make_habit(done, items=None, achieved=None, score=None, ts=None,
-               event_id=None):
+def make_habit(done, items=None, achieved=None, score=None, bonus=None,
+               ts=None, event_id=None):
     """``items`` is the full catalog snapshot for the day (ids, in order).
 
     ``achieved`` records whether all of that day's must items were done at
-    write time, and ``score`` the weighted sum of the done items, so past
-    results cannot drift when the catalog or the weights change later.
+    write time, ``score`` the weighted sum of the done items and ``bonus`` the
+    accumulated streak reward, so past results cannot drift when the catalog,
+    the weights or the bonus rules change later.
     """
     if done is None:
         raise ValueError("habit requires a 'done' collection")
@@ -151,6 +153,11 @@ def make_habit(done, items=None, achieved=None, score=None, ts=None,
                 or score < 0:
             raise ValueError("habit.score must be a non-negative number")
         ev["score"] = score
+    if bonus is not None:
+        if isinstance(bonus, bool) or not isinstance(bonus, (int, float)) \
+                or bonus < 0:
+            raise ValueError("habit.bonus must be a non-negative number")
+        ev["bonus"] = bonus
     return ev
 
 
@@ -246,6 +253,11 @@ def validate_event(ev):
             if isinstance(score, bool) or not isinstance(score, (int, float)) \
                     or score < 0:
                 raise ValueError("habit.score must be a non-negative number")
+        if "bonus" in ev:
+            bonus = ev.get("bonus")
+            if isinstance(bonus, bool) or not isinstance(bonus, (int, float)) \
+                    or bonus < 0:
+                raise ValueError("habit.bonus must be a non-negative number")
     elif etype == "checkin_item":
         op = ev.get("op")
         if op not in ("add", "remove"):

@@ -33,6 +33,14 @@ GROUPS = ("must", "bonus", "weekly")
 # tracked project config. Must outweighs bonus, bonus outweighs weekly.
 DEFAULT_WEIGHTS = {"must": 3, "bonus": 2, "weekly": 1}
 
+# Cumulative reward for consecutive achieved days; each value is independently
+# overridable through ``checkin_streak_bonus`` in the project config. Month and
+# year milestones are natural calendar anniversaries of the streak's first day.
+DEFAULT_STREAK_BONUS = {"a1": 3, "a2": 6, "a3": 12, "a4": 24, "a5": 48,
+                        "a6": 8, "a7": 60}
+STREAK_BONUS_KEYS = ("a1", "a2", "a3", "a4", "a5", "a6", "a7")
+WEEK_DAYS = 7
+
 MUST_IDS = [item["id"] for item in CHECKIN_ITEMS if item["group"] == "must"]
 DAILY_IDS = [item["id"] for item in CHECKIN_ITEMS if item["freq"] == "daily"]
 WEEKLY_IDS = [item["id"] for item in CHECKIN_ITEMS if item["freq"] == "weekly"]
@@ -202,6 +210,97 @@ def _day_score(entries, ev, weights=None):
     return _score(entries, _done_on(entries, ev), weights)
 
 
+def _bonus_or_default(bonus_cfg):
+    return bonus_cfg if isinstance(bonus_cfg, dict) else DEFAULT_STREAK_BONUS
+
+
+def add_months(day, months):
+    """The same calendar day ``months`` later, clamped to the month's end."""
+    index = day.month - 1 + months
+    year = day.year + index // 12
+    month = index % 12 + 1
+    last = _calendar.monthrange(year, month)[1]
+    return date(year, month, min(day.day, last))
+
+
+def _month_award(months, cfg):
+    """Bonus for reaching the ``months``-th calendar anniversary (0 if none)."""
+    if months == 1:
+        return cfg["a2"]
+    if months == 3:
+        return cfg["a3"]
+    if months == 6:
+        return cfg["a4"]
+    award = 0
+    if months >= 12:
+        if months == 12:
+            award += cfg["a5"]
+        elif months % 12 == 0:
+            award += cfg["a7"]
+        if months > 12:
+            award += cfg["a6"]
+    return award
+
+
+def _day_slope(start, day, years_done):
+    """Daily accrual for ``day``: 1 plus each completed full year before it."""
+    while add_months(start, 12 * (years_done + 1)) < day:
+        years_done += 1
+    return 1 + years_done, years_done
+
+
+def streak_bonus(start, length, bonus_cfg=None):
+    """Cumulative bonus for ``length`` consecutive achieved days from ``start``.
+
+    Day 1 is ``start``. Days 1-6 earn nothing, day 7 earns A1, then every day
+    adds its slope (1 in year one, 2 in year two, ...). Calendar month and year
+    anniversaries add their own awards on top.
+    """
+    cfg = _bonus_or_default(bonus_cfg)
+    if length <= 0:
+        return 0
+    end = start + timedelta(days=length - 1)
+    bonus = 0
+    if length < WEEK_DAYS:
+        return 0
+    bonus += cfg["a1"]
+    months = 1
+    while True:
+        anniversary = add_months(start, months)
+        if anniversary > end:
+            break
+        bonus += _month_award(months, cfg)
+        months += 1
+    years_done = 0
+    for offset in range(WEEK_DAYS, length):
+        day = start + timedelta(days=offset)
+        slope, years_done = _day_slope(start, day, years_done)
+        bonus += slope
+    return bonus
+
+
+def _recorded_bonus(ev):
+    if ev is not None:
+        recorded = ev.get("bonus")
+        if isinstance(recorded, (int, float)) and not isinstance(recorded, bool):
+            return recorded
+    return None
+
+
+def _day_bonus(entries, ev, events, day, start_hour, registry,
+               bonus_cfg=None):
+    """A recorded bonus wins; legacy achieved days derive it from the streak."""
+    recorded = _recorded_bonus(ev)
+    if recorded is not None:
+        return recorded
+    if not _day_achieved(entries, ev):
+        return 0
+    length = streak(events, day, start_hour, registry)
+    if not length:
+        return 0
+    return streak_bonus(day - timedelta(days=length - 1), length, bonus_cfg)
+
+
 def day_entries(events, day, start_hour, registry):
     latest = _habit_days(events, start_hour)
     return _day_view(events, day, start_hour, registry, latest)[0]
@@ -235,8 +334,21 @@ def streak(events, today, start_hour, registry):
     return count
 
 
+def _prior_streak(events, day, start_hour, registry, latest):
+    """Consecutive achieved days immediately before ``day``."""
+    count = 0
+    cursor = day - timedelta(days=1)
+    while True:
+        entries, ev = _day_view(events, cursor, start_hour, registry, latest)
+        if ev is None or not _day_achieved(entries, ev):
+            break
+        count += 1
+        cursor -= timedelta(days=1)
+    return count
+
+
 def build_toggle_event(events, registry, day, item_id, done, start_hour=5,
-                       ts=None, weights=None):
+                       ts=None, weights=None, bonus_cfg=None):
     """Compute the new habit event for a toggle (append-only).
 
     ``items`` snapshots the whole active catalog so the day renders exactly
@@ -246,19 +358,27 @@ def build_toggle_event(events, registry, day, item_id, done, start_hour=5,
     active_ids = [e["id"] for e in active]
     if item_id not in active_ids:
         raise ValueError("unknown check-in item %r" % item_id)
-    ev = _habit_days(events, start_hour).get(day)
+    latest = _habit_days(events, start_hour)
+    ev = latest.get(day)
     current = (set(ev.get("done") or []) & set(active_ids)) if ev else set()
     if done:
         current.add(item_id)
     else:
         current.discard(item_id)
+    achieved = _achieved(active, current)
+    bonus = 0
+    if achieved:
+        prior = _prior_streak(events, day, start_hour, registry, latest)
+        bonus = streak_bonus(day - timedelta(days=prior), prior + 1,
+                             bonus_cfg)
     from app.core.events import make_habit
-    return make_habit(sorted(current), items=active_ids,
-                      achieved=_achieved(active, current),
-                      score=_score(active, current, weights), ts=ts)
+    return make_habit(sorted(current), items=active_ids, achieved=achieved,
+                      score=_score(active, current, weights), bonus=bonus,
+                      ts=ts)
 
 
-def current_status(events, day, start_hour, registry, weights=None):
+def current_status(events, day, start_hour, registry, weights=None,
+                   bonus_cfg=None):
     """The live checklist: deleted items are hidden, done is pruned to it."""
     active = [e for e in registry if not e.get("deleted")]
     ev = _habit_days(events, start_hour).get(day)
@@ -268,12 +388,15 @@ def current_status(events, day, start_hour, registry, weights=None):
         "done": sorted(done),
         "achieved": _day_achieved(active, ev),
         "score": _day_score(active, ev, weights),
+        "bonus": _day_bonus(active, ev, events, day, start_hour, registry,
+                            bonus_cfg),
         "streak": streak(events, day, start_hour, registry),
         "groups": _grouped(active, done),
     }
 
 
-def day_status(events, day, start_hour, registry, weights=None):
+def day_status(events, day, start_hour, registry, weights=None,
+               bonus_cfg=None):
     """A specific day as it was: uses that day's item snapshot unfiltered."""
     latest = _habit_days(events, start_hour)
     entries, ev = _day_view(events, day, start_hour, registry, latest)
@@ -283,6 +406,8 @@ def day_status(events, day, start_hour, registry, weights=None):
         "done": sorted(done),
         "achieved": _day_achieved(entries, ev),
         "score": _day_score(entries, ev, weights),
+        "bonus": _day_bonus(entries, ev, events, day, start_hour, registry,
+                            bonus_cfg),
         "streak": streak(events, day, start_hour, registry),
         "groups": _grouped(entries, done),
     }
@@ -333,32 +458,69 @@ def calendar_days(events, year, month, start_hour, registry):
     return out
 
 
-def history_days(events, today, start_hour, registry, weights=None):
+def history_days(events, today, start_hour, registry, weights=None,
+                 bonus_cfg=None):
     """Every bio-day from the first check-in through ``today``, zero-filled.
 
     Missing days score 0 so the history chart is a continuous series. Future
     habit events are ignored; with no history at all the result is empty.
+    Streak bonuses are replayed once in order, so long histories stay linear.
     """
     latest = _habit_days(events, start_hour)
     if not latest:
         return []
-    start = min(latest)
-    if start > today:
+    first = min(latest)
+    if first > today:
         return []
+    cfg = _bonus_or_default(bonus_cfg)
     out = []
-    day = start
+    streak_len = 0
+    streak_start = None
+    running_bonus = 0
+    months = 1
+    years_done = 0
+    day = first
     while day <= today:
         ev = latest.get(day)
         if ev is None:
-            out.append({"date": day.isoformat(), "score": 0,
-                        "done_count": 0, "achieved": False})
+            score, done_count, achieved = 0, 0, False
         else:
             entries, _ev = _day_view(events, day, start_hour, registry, latest)
-            out.append({
-                "date": day.isoformat(),
-                "score": _day_score(entries, _ev, weights),
-                "done_count": len(_done_on(entries, _ev)),
-                "achieved": _day_achieved(entries, _ev),
-            })
+            score = _day_score(entries, _ev, weights)
+            done_count = len(_done_on(entries, _ev))
+            achieved = _day_achieved(entries, _ev)
+        if not achieved:
+            streak_len = 0
+            streak_start = None
+            running_bonus = 0
+            months = 1
+            years_done = 0
+            bonus = 0
+        else:
+            if streak_len == 0:
+                streak_start = day
+                running_bonus = 0
+                months = 1
+                years_done = 0
+            streak_len += 1
+            if streak_len == WEEK_DAYS:
+                running_bonus += cfg["a1"]
+            if streak_len > WEEK_DAYS:
+                while add_months(streak_start, months) == day:
+                    running_bonus += _month_award(months, cfg)
+                    months += 1
+                slope, years_done = _day_slope(streak_start, day, years_done)
+                running_bonus += slope
+            bonus = running_bonus
+            recorded = _recorded_bonus(ev)
+            if recorded is not None:
+                bonus = recorded
+        out.append({
+            "date": day.isoformat(),
+            "score": score,
+            "bonus": bonus,
+            "done_count": done_count,
+            "achieved": achieved,
+        })
         day += timedelta(days=1)
     return out

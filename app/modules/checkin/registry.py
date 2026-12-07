@@ -12,10 +12,12 @@ import os
 import tempfile
 import uuid
 
-from .checkin import CHECKIN_ITEMS, DEFAULT_WEIGHTS, GROUPS
+from .checkin import (CHECKIN_ITEMS, DEFAULT_STREAK_BONUS, DEFAULT_WEIGHTS,
+                      GROUPS, STREAK_BONUS_KEYS)
 
 REGISTRY_KEY = "checkin_items"
 WEIGHTS_KEY = "checkin_weights"
+STREAK_BONUS_KEY = "checkin_streak_bonus"
 
 
 def default_registry():
@@ -76,6 +78,23 @@ def load_weights(path):
             if (isinstance(value, (int, float))
                     and not isinstance(value, bool) and value >= 0):
                 out[group] = value
+    return out
+
+
+def default_streak_bonus():
+    return dict(DEFAULT_STREAK_BONUS)
+
+
+def load_streak_bonus(path):
+    """Streak awards; malformed keys fall back to the defaults."""
+    raw = _read_raw(path).get(STREAK_BONUS_KEY)
+    out = default_streak_bonus()
+    if isinstance(raw, dict):
+        for key in STREAK_BONUS_KEYS:
+            value = raw.get(key)
+            if (isinstance(value, (int, float))
+                    and not isinstance(value, bool) and value >= 0):
+                out[key] = value
     return out
 
 

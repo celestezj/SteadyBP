@@ -1,5 +1,5 @@
 import json
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 
@@ -330,3 +330,129 @@ def test_history_days_empty_and_ignores_future():
     assert checkin.history_days([], date(2026, 3, 5), 5, reg) == []
     future = [make_habit(["bp_am_pm"], ts="2026-04-01T12:00:00")]
     assert checkin.history_days(future, date(2026, 3, 5), 5, reg) == []
+
+
+def test_streak_bonus_week_and_daily_accrual():
+    start = date(2026, 1, 1)
+    assert checkin.streak_bonus(start, 6) == 0
+    assert checkin.streak_bonus(start, 7) == 3
+    assert checkin.streak_bonus(start, 8) == 4
+    assert checkin.streak_bonus(start, 9) == 5
+
+
+def test_streak_bonus_natural_calendar_months():
+    start = date(2026, 1, 1)
+    # 2026-02-01: A1 + 25 daily points + A2.
+    assert checkin.streak_bonus(start, 32) == 34
+    # 2026-04-01: A1 + A2 + A3 + 84 daily points.
+    assert checkin.streak_bonus(start, 91) == 105
+    # 2026-07-01: A1 + A2 + A3 + A4 + 175 daily points.
+    assert checkin.streak_bonus(start, 182) == 220
+
+
+def test_streak_bonus_escalates_each_year():
+    start = date(2025, 1, 1)
+    # 2026-01-01: milestone sums plus 359 days at one point each.
+    assert checkin.streak_bonus(start, 366) == 452
+    # The day after the first anniversary accrues two points.
+    assert checkin.streak_bonus(start, 367) == 454
+    # 2027-01-01: 12 monthly A6 awards and a second yearly A7 on top.
+    assert checkin.streak_bonus(start, 731) == 1338
+
+
+def test_add_months_clamps_to_month_end():
+    assert checkin.add_months(date(2026, 1, 31), 1) == date(2026, 2, 28)
+    assert checkin.add_months(date(2024, 2, 29), 12) == date(2025, 2, 28)
+
+
+def test_streak_bonus_honours_custom_awards():
+    start = date(2026, 1, 1)
+    cfg = {"a1": 10, "a2": 20, "a3": 30, "a4": 40, "a5": 50,
+           "a6": 60, "a7": 70}
+    assert checkin.streak_bonus(start, 7, cfg) == 10
+    assert checkin.streak_bonus(start, 8, cfg) == 11
+    assert checkin.streak_bonus(start, 32, cfg) == 11 + 24 + 20
+
+
+def _complete_toggle(events, reg, day, ts):
+    ev = None
+    for item_id in checkin.MUST_IDS:
+        ev = checkin.build_toggle_event(events, reg, day, item_id, True,
+                                        ts=ts)
+        events.append(ev)
+    return ev
+
+
+def test_toggle_records_the_week_bonus():
+    reg = _defaults()
+    events = [_habit_all((date(2026, 3, 1) + timedelta(days=i)).isoformat())
+              for i in range(6)]
+    day = date(2026, 3, 7)
+    ev = _complete_toggle(events, reg, day, "2026-03-07T20:00:00")
+    assert ev["achieved"] is True
+    assert ev["bonus"] == 3
+    assert checkin.day_status(events, day, 5, reg)["bonus"] == 3
+
+
+def test_toggle_records_the_next_day_accrual():
+    reg = _defaults()
+    events = [_habit_all((date(2026, 3, 1) + timedelta(days=i)).isoformat())
+              for i in range(7)]
+    day = date(2026, 3, 8)
+    ev = _complete_toggle(events, reg, day, "2026-03-08T20:00:00")
+    assert ev["bonus"] == 4
+
+
+def test_partial_day_resets_the_streak_bonus():
+    reg = _defaults()
+    events = [_habit_all((date(2026, 3, 1) + timedelta(days=i)).isoformat())
+              for i in range(6)]
+    events.append(make_habit(["bp_am_pm"], items=_all_ids(reg),
+                             achieved=False, score=3, bonus=0,
+                             ts="2026-03-07T12:00:00"))
+    day = date(2026, 3, 8)
+    ev = _complete_toggle(events, reg, day, "2026-03-08T20:00:00")
+    assert ev["achieved"] is True
+    assert ev["bonus"] == 0
+
+
+def test_recorded_bonus_wins_over_derivation():
+    reg = _defaults()
+    events = [make_habit(checkin.MUST_IDS, items=_all_ids(reg),
+                         achieved=True, bonus=99,
+                         ts="2026-03-02T22:00:00")]
+    assert checkin.day_status(
+        events, date(2026, 3, 2), 5, reg)["bonus"] == 99
+    assert checkin.history_days(
+        events, date(2026, 3, 2), 5, reg)[-1]["bonus"] == 99
+
+
+def test_legacy_bonus_is_derived_from_the_streak():
+    reg = _defaults()
+    events = [_habit_all((date(2026, 3, 1) + timedelta(days=i)).isoformat())
+              for i in range(7)]
+    assert checkin.day_status(events, date(2026, 3, 7), 5, reg)["bonus"] == 3
+    days = checkin.history_days(events, date(2026, 3, 7), 5, reg)
+    assert [d["bonus"] for d in days] == [0, 0, 0, 0, 0, 0, 3]
+
+
+def test_history_bonus_zero_fills_and_resets():
+    reg = _defaults()
+    events = [_habit_all((date(2026, 3, 1) + timedelta(days=i)).isoformat())
+              for i in range(7)]
+    events.append(_habit_all("2026-03-09"))
+    days = checkin.history_days(events, date(2026, 3, 9), 5, reg)
+    by = {d["date"]: d for d in days}
+    assert by["2026-03-07"]["bonus"] == 3
+    assert by["2026-03-08"]["bonus"] == 0
+    assert by["2026-03-09"]["bonus"] == 0
+
+
+def test_streak_bonus_defaults_and_validation(tmpdir):
+    path = str(tmpdir.join("config.json"))
+    assert registry.load_streak_bonus(path) == checkin.DEFAULT_STREAK_BONUS
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump({"checkin_streak_bonus": {"a1": 10, "a2": -1,
+                                            "a3": "x", "a4": True}}, fh)
+    assert registry.load_streak_bonus(path) == {
+        "a1": 10, "a2": 6, "a3": 12, "a4": 24, "a5": 48, "a6": 8, "a7": 60}

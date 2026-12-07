@@ -61,11 +61,14 @@ def get_status():
     events = _store().read().events
     registry = _registry()
     weights = ck_registry.load_weights(_registry_path())
+    bonus_cfg = ck_registry.load_streak_bonus(_registry_path())
     # A date argument asks for that day exactly as it was; no argument asks
     # for the live checklist, where deleted items are hidden.
-    status = (checkin.day_status(events, day, start, registry, weights)
+    status = (checkin.day_status(events, day, start, registry, weights,
+                                 bonus_cfg)
               if day_str else
-              checkin.current_status(events, day, start, registry, weights))
+              checkin.current_status(events, day, start, registry, weights,
+                                     bonus_cfg))
     return jsonify({
         "status": status,
         "weekly": checkin.weekly_status(events, day, start, registry),
@@ -94,10 +97,11 @@ def toggle():
     ts = now.strftime("%Y-%m-%dT%H:%M:%S")
     registry = _registry()
     weights = ck_registry.load_weights(_registry_path())
+    bonus_cfg = ck_registry.load_streak_bonus(_registry_path())
     try:
         event = checkin.build_toggle_event(
             state.events, registry, day, item, done, start, ts=ts,
-            weights=weights)
+            weights=weights, bonus_cfg=bonus_cfg)
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
     store.append(event)
@@ -105,7 +109,7 @@ def toggle():
     return jsonify({
         "event": event,
         "status": checkin.current_status(events, day, start, registry,
-                                         weights),
+                                         weights, bonus_cfg),
     }), 201
 
 
@@ -157,13 +161,16 @@ def history():
     start = _start_hour()
     events = _store().read().events
     today = bio_day(datetime.now(), start)
-    days = checkin.history_days(
-        events, today, start, _registry(),
-        ck_registry.load_weights(_registry_path()))
+    weights = ck_registry.load_weights(_registry_path())
+    bonus_cfg = ck_registry.load_streak_bonus(_registry_path())
+    days = checkin.history_days(events, today, start, _registry(), weights,
+                                bonus_cfg)
     return jsonify({
         "start": days[0]["date"] if days else None,
         "end": today.isoformat(),
         "days": days,
+        "weights": weights,
+        "streak_bonus": bonus_cfg,
     })
 
 

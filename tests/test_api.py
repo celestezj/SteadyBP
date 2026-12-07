@@ -84,7 +84,9 @@ def test_checkin_toggle_uses_server_time(tmpdir, monkeypatch):
     assert "aerobic30" in body["event"]["items"]
     assert body["event"]["achieved"] is False
     assert body["event"]["score"] == 3
+    assert body["event"]["bonus"] == 0
     assert body["status"]["score"] == 3
+    assert body["status"]["bonus"] == 0
     assert body["status"]["date"] == "2026-03-05"
     assert body["status"]["done"] == ["aerobic30"]
     assert client.get("/api/log").get_json()["events"][0]["ts"] == \
@@ -103,6 +105,7 @@ def test_checkin_toggle_uses_server_time(tmpdir, monkeypatch):
     assert body["status"]["date"] == "2026-03-05"
     assert set(body["status"]["done"]) == set(["aerobic30", "potassium"])
     assert body["status"]["score"] == 6
+    assert body["status"]["bonus"] == 0
 
 
 def test_checkin_item_crud(tmpdir):
@@ -292,6 +295,34 @@ def test_checkin_history_endpoint(tmpdir, monkeypatch):
     assert by["2026-03-03"]["score"] == 6
     assert by["2026-03-04"]["score"] == 0
     assert by["2026-03-05"]["score"] == 0
+    assert all("bonus" in d for d in data["days"])
+    assert by["2026-03-03"]["bonus"] == 0
+    assert data["weights"] == {"must": 3, "bonus": 2, "weekly": 1}
+    assert data["streak_bonus"]["a1"] == 3
+    assert data["streak_bonus"]["a7"] == 60
+
+
+def test_checkin_history_reports_streak_bonus(tmpdir, monkeypatch):
+    app = create_app(log_path=str(tmpdir.join("bp-log.jsonl")),
+                     sync_config_path=str(tmpdir.join("config.json")))
+    import app.modules.checkin as checkin_api
+
+    class FakeDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 3, 7, 12, 0, 0)
+
+    monkeypatch.setattr(checkin_api, "datetime", FakeDatetime)
+    items = ["bp_am_pm", "potassium"]
+    store = app.extensions["store"]
+    for day in range(1, 8):
+        store.append(make_habit(items, items=items, achieved=True, score=6,
+                                ts="2026-03-%02dT12:00:00" % day))
+
+    data = app.test_client().get("/api/checkin/history").get_json()
+    by = {d["date"]: d for d in data["days"]}
+    assert by["2026-03-01"]["bonus"] == 0
+    assert by["2026-03-07"]["bonus"] == 3
 
 
 def test_checkin_history_empty(tmpdir):
