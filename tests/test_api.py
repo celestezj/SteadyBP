@@ -226,6 +226,8 @@ def test_checkin_writes_rejected_when_readonly(tmpdir):
                  {"item": "aerobic30", "done": True}).status_code == 409
     assert _post(client, "/api/checkin/items",
                  {"group": "must", "label": "x"}).status_code == 409
+    assert _post(client, "/api/checkin/note",
+                 {"text": "x"}).status_code == 409
     assert client.delete("/api/checkin/items/aerobic30").status_code == 409
     assert not os.path.exists(cfg_path)
 
@@ -554,3 +556,37 @@ def test_api_normalizes_minute_timestamp(tmpdir):
     resp = client.get("/api/analysis/drilldown?date=2026-03-05")
     assert resp.status_code == 200
     assert resp.get_json()["sessions"][0]["readings"][0]["time"] == "09:15"
+
+
+def test_checkin_note_round_trip(tmpdir):
+    app = create_app(log_path=str(tmpdir.join("bp-log.jsonl")),
+                     sync_config_path=str(tmpdir.join("config.json")))
+    client = app.test_client()
+    today = client.get("/api/checkin").get_json()["status"]["date"]
+    assert client.get("/api/checkin").get_json()["note"] == ""
+
+    resp = _post(client, "/api/checkin/note",
+                 {"text": "  今天状态不错\n晚饭少盐  ",
+                  "date": "2020-01-01", "ts": "2020-01-01T00:00:00"})
+    assert resp.status_code == 201
+    assert resp.get_json()["event"]["type"] == "note"
+    assert resp.get_json()["event"]["text"] == "今天状态不错\n晚饭少盐"
+    assert resp.get_json()["note"] == "今天状态不错\n晚饭少盐"
+    assert client.get("/api/checkin").get_json()["note"] == \
+        "今天状态不错\n晚饭少盐"
+    # The note belongs to the server's current bio-day, not the client's date.
+    assert client.get("/api/checkin?date=" + today).get_json()["note"] == \
+        "今天状态不错\n晚饭少盐"
+    assert client.get("/api/checkin?date=2020-01-01").get_json()["note"] == ""
+
+    _post(client, "/api/checkin/note", {"text": "改一下"})
+    assert client.get("/api/checkin").get_json()["note"] == "改一下"
+
+    resp = _post(client, "/api/checkin/note", {"text": "   "})
+    assert resp.status_code == 201
+    assert client.get("/api/checkin").get_json()["note"] == ""
+
+    assert _post(client, "/api/checkin/note",
+                 {"text": 5}).status_code == 400
+    assert _post(client, "/api/checkin/note",
+                 {"text": "x" * 201}).status_code == 400

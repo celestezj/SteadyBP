@@ -287,6 +287,18 @@ button.primary:disabled { opacity: .5; cursor: not-allowed; }
 .ck-add input { flex: 1 1 auto; min-width: 0; padding: 7px 10px; border: 1px solid #cfd8e3; border-radius: 6px; font-size: 13px; }
 .ck-add input:focus { outline: none; border-color: #3a8ee6; }
 .ck-add button { flex: 0 0 auto; }
+.ck-note { display: flex; flex-direction: column; gap: 8px; margin: 4px 0; }
+.ck-note textarea {
+  box-sizing: border-box; width: 100%; min-height: 56px; resize: vertical;
+  padding: 8px 10px; border: 1px solid #cfd8e3; border-radius: 6px;
+  font: inherit; font-size: 13px; line-height: 1.5;
+}
+.ck-note textarea:focus { outline: none; border-color: #3a8ee6; }
+.ck-note button { align-self: flex-end; }
+.ck-detail-note {
+  white-space: pre-wrap; word-break: break-word;
+  font-size: 13px; line-height: 1.6; color: #23303b; padding: 2px 0 4px;
+}
 .ck-detail {
   width: 420px; max-width: calc(100vw - 40px); max-height: calc(100vh - 40px);
   display: flex; flex-direction: column; overflow: hidden; background: #fff;

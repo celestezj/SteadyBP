@@ -3,6 +3,7 @@ from datetime import datetime
 from flask import Blueprint, current_app, jsonify, request
 
 from app.analysis.timeperiod import bio_day
+from app.core.events import NOTE_MAX_LENGTH, make_note
 from app.modules.checkin import checkin
 from app.modules.checkin import registry as ck_registry
 
@@ -14,7 +15,7 @@ MANIFEST = {
     "nav": {"label": "打卡", "order": 2},
     "blueprint": bp,
     "url_prefix": "",
-    "event_types": ["habit"],
+    "event_types": ["habit", "note"],
     "charts": [],
 }
 
@@ -72,6 +73,7 @@ def get_status():
     return jsonify({
         "status": status,
         "weekly": checkin.weekly_status(events, day, start, registry),
+        "note": checkin.note_for_day(events, day, start),
     })
 
 
@@ -111,6 +113,29 @@ def toggle():
         "status": checkin.current_status(events, day, start, registry,
                                          weights, bonus_cfg),
     }), 201
+
+
+@bp.route("/api/checkin/note", methods=["POST"])
+def save_note():
+    store = _store()
+    state = store.read()
+    if state.readonly:
+        return jsonify({"error": "只读模式，暂不可写"}), 409
+    data = request.get_json(silent=True) or {}
+    text = data.get("text")
+    if not isinstance(text, str):
+        return jsonify({"error": "备注内容不合法"}), 400
+    text = text.strip()
+    if len(text) > NOTE_MAX_LENGTH:
+        return jsonify({"error": "备注最多 %d 个字符" % NOTE_MAX_LENGTH}), 400
+
+    start = _start_hour()
+    # Like check-ins, notes always belong to the server's current bio-day.
+    now = datetime.now()
+    ts = now.strftime("%Y-%m-%dT%H:%M:%S")
+    event = make_note(text, ts=ts)
+    store.append(event)
+    return jsonify({"event": event, "note": text}), 201
 
 
 @bp.route("/api/checkin/items", methods=["POST"])

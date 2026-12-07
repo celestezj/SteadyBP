@@ -352,7 +352,7 @@
       if (!ckMonth || !ckMonthPinned) { ckMonth = ckMonthOf(status.date); }
       var month = ckMonth;
       renderCkStats(el, status);
-      renderCkList(el, status, data.weekly);
+      renderCkList(el, status, data.weekly, data.note);
       apiGet("/api/checkin/calendar?month=" + encodeURIComponent(month))
         .then(function (calRes) {
           if (month !== ckMonth) { return; }
@@ -708,7 +708,7 @@
     });
   }
 
-  function renderCkList(el, status, weekly) {
+  function renderCkList(el, status, weekly, note) {
     var groupNames = { must: "必做", bonus: "加分", weekly: "每周" };
     var weekDone = {};
     ((weekly && weekly.items) || []).forEach(function (it) {
@@ -732,9 +732,35 @@
         g + "' placeholder='添加" + groupNames[g] + "项'>" +
         "<button type='button' class='ghost' data-add='" + g + "'>添加</button></div>";
     });
+    html += "<div class='group-title'>今日备注</div>" +
+      "<div class='ck-note'>" +
+        "<textarea class='ck-note-input' rows='3' maxlength='200' " +
+          "placeholder='记录今天的感受、饮食或其他情况'></textarea>" +
+        "<button type='button' class='ghost ck-note-save'>保存备注</button>" +
+      "</div>";
     var body = el.querySelector("#ck-body");
     body.className = "";
     body.innerHTML = html;
+
+    var noteInput = body.querySelector(".ck-note-input");
+    var noteSave = body.querySelector(".ck-note-save");
+    noteInput.value = note || "";
+    noteSave.addEventListener("click", function () {
+      var text = noteInput.value.trim();
+      ckSetBusy(body, true);
+      apiPost("/api/checkin/note", { text: text }).then(function (r) {
+        ckSetBusy(body, false);
+        if (!r.ok) {
+          toast(r.data.error || "备注保存失败", true);
+          return;
+        }
+        noteInput.value = r.data.note || "";
+        toast("备注已保存");
+      }, function () {
+        ckSetBusy(body, false);
+        toast("网络错误，备注保存失败", true);
+      });
+    });
 
     body.querySelectorAll("input[type=checkbox]").forEach(function (cb) {
       cb.addEventListener("change", function () {
@@ -833,6 +859,9 @@
             escapeHtml(it.label) + "</label>";
         });
       });
+      html += "<div class='group-title'>备注</div>" +
+        "<div class='ck-detail-note'>" +
+        escapeHtml(res.data.note || "") + "</div>";
       html += "</div></div>";
       var mask = document.createElement("div");
       mask.className = "modal-mask";
@@ -1258,6 +1287,9 @@
       return "体征 " + ev.ts +
         (ev.weight != null ? " 体重 " + ev.weight : "") +
         (ev.waist != null ? " 腰围 " + ev.waist : "");
+    }
+    if (ev.type === "note") {
+      return "备注 " + ev.ts + " " + (ev.text || "（空）");
     }
     return ev.type + " " + ev.ts;
   }

@@ -3,7 +3,8 @@ from datetime import date, timedelta
 
 import pytest
 
-from app.core.events import make_checkin_item, make_habit
+from app.core.events import (make_checkin_item, make_habit, make_note,
+                             validate_event)
 from app.modules.checkin import checkin, registry
 
 
@@ -456,3 +457,42 @@ def test_streak_bonus_defaults_and_validation(tmpdir):
                                             "a3": "x", "a4": True}}, fh)
     assert registry.load_streak_bonus(path) == {
         "a1": 10, "a2": 6, "a3": 12, "a4": 24, "a5": 48, "a6": 8, "a7": 60}
+
+
+def test_note_for_day_latest_wins():
+    events = [
+        make_note("第一天", ts="2026-03-05T08:00:00"),
+        make_note("改一下", ts="2026-03-05T09:00:00"),
+        make_note("次日", ts="2026-03-06T08:00:00"),
+    ]
+    assert checkin.note_for_day(events, date(2026, 3, 5), 5) == "改一下"
+    assert checkin.note_for_day(events, date(2026, 3, 6), 5) == "次日"
+    assert checkin.note_for_day(events, date(2026, 3, 7), 5) == ""
+
+
+def test_note_empty_latest_clears_the_day():
+    events = [
+        make_note("旧备注", ts="2026-03-05T08:00:00"),
+        make_note("", ts="2026-03-05T09:00:00"),
+    ]
+    assert checkin.note_for_day(events, date(2026, 3, 5), 5) == ""
+
+
+def test_note_follows_the_bio_day_start():
+    events = [make_note("凌晨写的", ts="2026-03-06T03:00:00")]
+    assert checkin.note_for_day(events, date(2026, 3, 5), 5) == "凌晨写的"
+    assert checkin.note_for_day(events, date(2026, 3, 6), 5) == ""
+
+
+def test_note_event_validation():
+    ev = make_note("  多行\n备注  ", ts="2026-03-05T08:00:00")
+    assert ev["type"] == "note"
+    assert ev["text"] == "多行\n备注"
+    validate_event(ev)
+    with pytest.raises(ValueError):
+        make_note("x" * 201)
+    with pytest.raises(ValueError):
+        make_note(5)
+    with pytest.raises(ValueError):
+        validate_event({"schema": 1, "id": "n1", "ts": "2026-03-05T08:00:00",
+                        "type": "note", "text": 5})

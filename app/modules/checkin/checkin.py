@@ -86,6 +86,28 @@ def _habit_days(events, start_hour):
     return latest
 
 
+def note_for_day(events, day, start_hour):
+    """The latest recorded note for ``day`` (empty string when none)."""
+    text = ""
+    latest_ts = None
+    for ev in events:
+        if ev.get("type") != "note":
+            continue
+        try:
+            dt = parse_ts(ev["ts"])
+        except (ValueError, KeyError):
+            continue
+        if bio_day(dt, start_hour) != day:
+            continue
+        value = ev.get("text")
+        if not isinstance(value, str):
+            continue
+        if latest_ts is None or dt >= latest_ts:
+            text = value
+            latest_ts = dt
+    return text
+
+
 def _legacy_catalog(events, day, start_hour):
     """Replay ``checkin_item`` events that ended before ``day``'s bio-day.
 

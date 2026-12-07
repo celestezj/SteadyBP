@@ -1,13 +1,14 @@
 """Event construction and validation for the raw event log.
 
-Five event types are defined: ``reading`` (single blood-pressure measurement),
+Six event types are defined: ``reading`` (single blood-pressure measurement),
 ``habit`` (a day's check-in snapshot: ``items`` catalog ids, the ``done``
 subset, the recorded ``achieved`` flag, the weighted ``score`` and the
 streak ``bonus``),
 ``checkin_item`` (legacy
 add/remove of a check-in item, still read
-to reconstruct pre-snapshot days), ``body`` (weight / waist) and ``retract``
-(tombstone naming the ``id`` of an event to hide). Only raw facts are stored;
+to reconstruct pre-snapshot days), ``body`` (weight / waist), ``note`` (a
+free-form daily note) and ``retract`` (tombstone naming the ``id`` of an
+event to hide). Only raw facts are stored;
 no derived values.
 """
 
@@ -17,9 +18,11 @@ from datetime import datetime
 
 CURRENT_SCHEMA = 1
 
-EVENT_TYPES = ("reading", "habit", "checkin_item", "body", "retract")
+EVENT_TYPES = ("reading", "habit", "checkin_item", "body", "note", "retract")
 
 CHECKIN_GROUPS = ("must", "bonus", "weekly")
+
+NOTE_MAX_LENGTH = 200
 
 # Plausibility bounds (inclusive). Shared wording with the frontend so a
 # rejected value always reports the same range.
@@ -199,6 +202,19 @@ def make_body(weight=None, waist=None, ts=None, event_id=None):
     return ev
 
 
+def make_note(text, ts=None, event_id=None):
+    """A day's free-form note; the latest note of a day wins. Empty clears."""
+    if not isinstance(text, str):
+        raise ValueError("note.text must be a string")
+    text = text.strip()
+    if len(text) > NOTE_MAX_LENGTH:
+        raise ValueError("note.text must be at most %d characters"
+                         % NOTE_MAX_LENGTH)
+    ev = _base_event("note", ts, event_id)
+    ev["text"] = text
+    return ev
+
+
 def make_retract(target, ts=None, event_id=None):
     """Tombstone for ``target``: readers hide that event, the log stays append-only."""
     if not isinstance(target, str) or not target:
@@ -272,6 +288,13 @@ def validate_event(ev):
     elif etype == "body":
         if ev.get("weight") is None and ev.get("waist") is None:
             raise ValueError("body requires weight or waist")
+    elif etype == "note":
+        text = ev.get("text")
+        if not isinstance(text, str):
+            raise ValueError("note.text must be a string")
+        if len(text) > NOTE_MAX_LENGTH:
+            raise ValueError("note.text must be at most %d characters"
+                             % NOTE_MAX_LENGTH)
     elif etype == "retract":
         if not isinstance(ev.get("target"), str) or not ev["target"]:
             raise ValueError("retract.target must be a non-empty string")
