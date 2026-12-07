@@ -148,7 +148,8 @@
 
   // Extremes are marked on the real readings only, not on fit fillers, so the
   // labels always name an actual measurement.
-  var EXTREME_KEYS = { sys: true, dia: true, hr: true };
+  var EXTREME_KEYS = { sys: true, dia: true, hr: true,
+                       weight: true, waist: true };
 
   // Markers reuse the curve's own hue but a deeper shade, so they stand out
   // against the line instead of blending into it.
