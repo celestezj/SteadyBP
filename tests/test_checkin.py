@@ -240,3 +240,93 @@ def test_weekly_status_unions_across_week():
     done = {it["id"]: it["done"] for it in week["items"]}
     assert done["weigh"] is True
     assert done["measure_waist"] is False
+
+
+def test_weights_default_and_validation(tmpdir):
+    path = str(tmpdir.join("config.json"))
+    assert registry.load_weights(path) == checkin.DEFAULT_WEIGHTS
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump({"checkin_weights": {"must": 5, "bonus": -1,
+                                       "weekly": "x"}}, fh)
+    assert registry.load_weights(path) == {"must": 5, "bonus": 2,
+                                           "weekly": 1}
+
+
+def test_toggle_records_score():
+    reg = _defaults()
+    ts = "2026-03-05T12:00:00"
+    events = []
+    ev = checkin.build_toggle_event(events, reg, date(2026, 3, 5),
+                                    "aerobic30", True, ts=ts)
+    assert ev["score"] == 3
+    events.append(ev)
+    ev2 = checkin.build_toggle_event(events, reg, date(2026, 3, 5),
+                                     "resistance", True, ts=ts)
+    assert ev2["score"] == 5
+    events.append(ev2)
+    ev3 = checkin.build_toggle_event(events, reg, date(2026, 3, 5),
+                                     "weigh", True, ts=ts)
+    assert ev3["score"] == 6
+    events.append(ev3)
+    ev4 = checkin.build_toggle_event(events, reg, date(2026, 3, 5),
+                                     "aerobic30", False, ts=ts)
+    assert ev4["score"] == 3
+    assert checkin.current_status(
+        events + [ev4], date(2026, 3, 5), 5, reg)["score"] == 3
+
+
+def test_toggle_uses_custom_weights():
+    reg = _defaults()
+    ev = checkin.build_toggle_event(
+        [], reg, date(2026, 3, 5), "aerobic30", True,
+        ts="2026-03-05T12:00:00",
+        weights={"must": 10, "bonus": 2, "weekly": 1})
+    assert ev["score"] == 10
+
+
+def test_recorded_score_wins_over_derivation():
+    reg = _defaults()
+    events = [make_habit(["bp_am_pm"], items=["bp_am_pm"], score=99,
+                         ts="2026-03-02T22:00:00")]
+    assert checkin.day_status(
+        events, date(2026, 3, 2), 5, reg)["score"] == 99
+    assert checkin.history_days(
+        events, date(2026, 3, 2), 5, reg)[-1]["score"] == 99
+
+
+def test_legacy_score_is_derived_from_the_day_catalog():
+    reg = _defaults()
+    # No items snapshot and no score: replay the default catalog.
+    events = [make_habit(["bp_am_pm", "resistance"],
+                         ts="2026-03-02T22:00:00")]
+    assert checkin.day_status(
+        events, date(2026, 3, 2), 5, reg)["score"] == 5
+
+
+def test_history_days_zero_fills_gaps():
+    reg = _defaults()
+    all_ids = _all_ids(reg)
+    events = [
+        make_habit(all_ids, items=all_ids, ts="2026-03-01T12:00:00"),
+        make_habit(["bp_am_pm"], items=all_ids, ts="2026-03-03T12:00:00"),
+    ]
+    days = checkin.history_days(events, date(2026, 3, 5), 5, reg)
+    assert [d["date"] for d in days] == [
+        "2026-03-01", "2026-03-02", "2026-03-03", "2026-03-04",
+        "2026-03-05"]
+    by = {d["date"]: d for d in days}
+    assert by["2026-03-01"]["score"] == 25
+    assert by["2026-03-01"]["achieved"] is True
+    assert by["2026-03-02"]["score"] == 0
+    assert by["2026-03-02"]["done_count"] == 0
+    assert by["2026-03-03"]["score"] == 3
+    assert by["2026-03-03"]["achieved"] is False
+    assert by["2026-03-04"]["score"] == 0
+    assert by["2026-03-05"]["score"] == 0
+
+
+def test_history_days_empty_and_ignores_future():
+    reg = _defaults()
+    assert checkin.history_days([], date(2026, 3, 5), 5, reg) == []
+    future = [make_habit(["bp_am_pm"], ts="2026-04-01T12:00:00")]
+    assert checkin.history_days(future, date(2026, 3, 5), 5, reg) == []

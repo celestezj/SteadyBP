@@ -12,9 +12,10 @@ import os
 import tempfile
 import uuid
 
-from .checkin import CHECKIN_ITEMS, GROUPS
+from .checkin import CHECKIN_ITEMS, DEFAULT_WEIGHTS, GROUPS
 
 REGISTRY_KEY = "checkin_items"
+WEIGHTS_KEY = "checkin_weights"
 
 
 def default_registry():
@@ -58,6 +59,23 @@ def load(path):
         seen.add(entry["id"])
         out.append({"id": entry["id"], "label": entry["label"].strip(),
                     "group": entry["group"], "deleted": entry["deleted"]})
+    return out
+
+
+def default_weights():
+    return dict(DEFAULT_WEIGHTS)
+
+
+def load_weights(path):
+    """Per-group weights; malformed groups fall back to the defaults."""
+    raw = _read_raw(path).get(WEIGHTS_KEY)
+    out = default_weights()
+    if isinstance(raw, dict):
+        for group in GROUPS:
+            value = raw.get(group)
+            if (isinstance(value, (int, float))
+                    and not isinstance(value, bool) and value >= 0):
+                out[group] = value
     return out
 
 

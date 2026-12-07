@@ -83,6 +83,8 @@ def test_checkin_toggle_uses_server_time(tmpdir, monkeypatch):
     assert body["event"]["ts"] == "2026-03-05T23:30:00"
     assert "aerobic30" in body["event"]["items"]
     assert body["event"]["achieved"] is False
+    assert body["event"]["score"] == 3
+    assert body["status"]["score"] == 3
     assert body["status"]["date"] == "2026-03-05"
     assert body["status"]["done"] == ["aerobic30"]
     assert client.get("/api/log").get_json()["events"][0]["ts"] == \
@@ -100,6 +102,7 @@ def test_checkin_toggle_uses_server_time(tmpdir, monkeypatch):
     body = resp.get_json()
     assert body["status"]["date"] == "2026-03-05"
     assert set(body["status"]["done"]) == set(["aerobic30", "potassium"])
+    assert body["status"]["score"] == 6
 
 
 def test_checkin_item_crud(tmpdir):
@@ -255,6 +258,49 @@ def test_checkin_calendar_uses_recorded_achievement(tmpdir):
                      "achieved": True}]
     status = client.get("/api/checkin?date=2026-03-02").get_json()["status"]
     assert status["achieved"] is True
+
+
+def test_checkin_history_endpoint(tmpdir, monkeypatch):
+    app = create_app(log_path=str(tmpdir.join("bp-log.jsonl")),
+                     sync_config_path=str(tmpdir.join("config.json")))
+    import app.modules.checkin as checkin_api
+
+    class FakeDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 3, 5, 12, 0, 0)
+
+    monkeypatch.setattr(checkin_api, "datetime", FakeDatetime)
+    items = ["bp_am_pm", "potassium"]
+    store = app.extensions["store"]
+    store.append(make_habit(["bp_am_pm"], items=items, score=3,
+                            ts="2026-03-01T12:00:00"))
+    store.append(make_habit(["bp_am_pm", "potassium"], items=items,
+                            score=6, ts="2026-03-03T12:00:00"))
+    client = app.test_client()
+
+    resp = client.get("/api/checkin/history")
+    assert resp.status_code == 200
+    data = resp.get_json()
+    assert data["start"] == "2026-03-01"
+    assert data["end"] == "2026-03-05"
+    assert len(data["days"]) == 5
+    by = {d["date"]: d for d in data["days"]}
+    assert by["2026-03-01"]["score"] == 3
+    assert by["2026-03-02"]["score"] == 0
+    assert by["2026-03-02"]["done_count"] == 0
+    assert by["2026-03-03"]["score"] == 6
+    assert by["2026-03-04"]["score"] == 0
+    assert by["2026-03-05"]["score"] == 0
+
+
+def test_checkin_history_empty(tmpdir):
+    app = create_app(log_path=str(tmpdir.join("bp-log.jsonl")),
+                     sync_config_path=str(tmpdir.join("config.json")))
+    data = app.test_client().get("/api/checkin/history").get_json()
+    assert data["days"] == []
+    assert data["start"] is None
+    assert data["end"]
 
 
 def test_delete_appends_tombstone(tmpdir):

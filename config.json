@@ -2,6 +2,11 @@
   "git_url": "git@celestezj:celestezj/SteadyBP-data.git",
   "branch": "main",
   "data_path": "bp-log.jsonl",
+  "checkin_weights": {
+    "must": 3,
+    "bonus": 2,
+    "weekly": 1
+  },
   "checkin_items": [
     {
       "id": "bp_am_pm",
@@ -31,19 +36,19 @@
       "id": "resistance",
       "label": "抗阻 2–3 次/周",
       "group": "bonus",
-      "deleted": false
+      "deleted": true
     },
     {
       "id": "vegetable500",
       "label": "蔬菜 ≥ 500g",
       "group": "bonus",
-      "deleted": false
+      "deleted": true
     },
     {
       "id": "sleep7",
       "label": "睡眠 ≥ 7 小时且 23:30 前入睡",
       "group": "bonus",
-      "deleted": false
+      "deleted": true
     },
     {
       "id": "stand_hourly",
@@ -78,6 +83,78 @@
     {
       "id": "custom-1b5c54c569ed",
       "label": "有氧 ≥ 15 分钟",
+      "group": "must",
+      "deleted": false
+    },
+    {
+      "id": "custom-2c69b6bef6f3",
+      "label": "睡眠 ≥ 7 小时且 23:00 前入睡",
+      "group": "bonus",
+      "deleted": false
+    },
+    {
+      "id": "custom-d8d8b3b71428",
+      "label": "抗阻运动 ≥ 1 次",
+      "group": "bonus",
+      "deleted": false
+    },
+    {
+      "id": "custom-bd6c994a919a",
+      "label": "腌腊 / 加工肉制品 = 0",
+      "group": "must",
+      "deleted": false
+    },
+    {
+      "id": "custom-67fffba0081c",
+      "label": "23:30 前入睡",
+      "group": "must",
+      "deleted": false
+    },
+    {
+      "id": "custom-7617f3980bdb",
+      "label": "情绪放松舒缓",
+      "group": "bonus",
+      "deleted": false
+    },
+    {
+      "id": "custom-83ce618a18c2",
+      "label": "喝 ≥ 1 杯白开水",
+      "group": "bonus",
+      "deleted": false
+    },
+    {
+      "id": "custom-df2bc543d5c1",
+      "label": "吃杂粮饭",
+      "group": "bonus",
+      "deleted": false
+    },
+    {
+      "id": "custom-32e983472d9d",
+      "label": "蔬菜 ≥ 300g",
+      "group": "bonus",
+      "deleted": false
+    },
+    {
+      "id": "custom-b079b094b92e",
+      "label": "晚 8 点下班",
+      "group": "bonus",
+      "deleted": false
+    },
+    {
+      "id": "custom-1128795a8c88",
+      "label": "吃早饭",
+      "group": "bonus",
+      "deleted": false
+    },
+    {
+      "id": "custom-80bbb10b4f52",
+      "label": "没有纵欲",
+      "group": "bonus",
+      "deleted": false
+    },
+    {
+      "id": "custom-b73b009cbc6b",
+      "label": "重油重盐菜品 = 0",
       "group": "must",
       "deleted": false
     }

@@ -273,6 +273,9 @@
   // ---------------- 打卡 ----------------
   var ckMonth = null;
   var ckMonthPinned = false;
+  var ckHistoryDays = [];
+  var ckHistoryChart = null;
+  var ckHistoryResize = null;
 
   function ckPad(n) { return (n < 10 ? "0" : "") + n; }
 
@@ -293,6 +296,7 @@
   }
 
   function renderCheckin(el) {
+    disposeCkHistory();
     el.innerHTML =
       '<div class="ck-layout">' +
         '<div class="card">' +
@@ -306,6 +310,14 @@
             '<button type="button" class="ghost" id="ck-next" aria-label="下个月">›</button>' +
           '</div>' +
           '<div id="ck-cal" class="ck-cal muted">加载中…</div>' +
+          '<div class="ck-history">' +
+            '<div class="ck-history-head">' +
+              '<span>历史打卡分值</span>' +
+              '<span class="muted">双击查看大图</span>' +
+            '</div>' +
+            '<div id="ck-history-chart" class="ck-history-chart" ' +
+              'title="双击大图预览"></div>' +
+          '</div>' +
         '</div>' +
       '</div>';
     el.querySelector("#ck-prev").addEventListener("click", function () {
@@ -317,6 +329,10 @@
       ckMonth = ckShiftMonth(ckMonth, 1);
       ckMonthPinned = true;
       loadCheckin(el);
+    });
+    el.querySelector("#ck-history-chart").addEventListener("dblclick", function (ev) {
+      ev.preventDefault();
+      openCkHistoryZoom();
     });
     loadCheckin(el);
   }
@@ -342,6 +358,13 @@
           }
           renderCkCalendar(el, status, calRes.data.days, month);
         }, function () { toast("日历加载失败", true); });
+      apiGet("/api/checkin/history").then(function (histRes) {
+        if (!histRes.ok) {
+          toast(histRes.data.error || "历史分值加载失败", true);
+          return;
+        }
+        renderCkHistory(el, histRes.data.days);
+      }, function () { toast("历史分值加载失败", true); });
     }, function () { toast("打卡数据加载失败", true); });
   }
 
@@ -350,6 +373,7 @@
       "<div class='stat'>达标 <b>" + (status.achieved ? "是" : "否") + "</b></div>" +
       "<div class='stat'>连续 <b>" + status.streak + "</b> 天</div>" +
       "<div class='stat'>今日完成 <b>" + status.done.length + "</b> 项</div>" +
+      "<div class='stat'>今日分值 <b>" + ckFmtScore(status.score) + "</b></div>" +
       "<div class='stat'>日期 <b>" + escapeHtml(status.date) + "</b></div>";
   }
 
@@ -394,6 +418,164 @@
         openCheckinDetail(cell.getAttribute("data-date"));
       }
     };
+  }
+
+  function ckFmtScore(value) {
+    var n = Number(value) || 0;
+    return Math.round(n * 10) / 10;
+  }
+
+  function disposeCkHistory() {
+    if (ckHistoryChart) {
+      ckHistoryChart.dispose();
+      ckHistoryChart = null;
+    }
+    if (ckHistoryResize) {
+      window.removeEventListener("resize", ckHistoryResize);
+      ckHistoryResize = null;
+    }
+  }
+
+  function ckHistoryStatus(day) {
+    if (!day.doneCount) { return "未打卡"; }
+    return day.achieved ? "达标" : "未达标";
+  }
+
+  function ckHistoryOption(days, big) {
+    var dates = days.map(function (d) { return d.date; });
+    var data = days.map(function (d) {
+      var color = "transparent";
+      if (d.score > 0) { color = d.achieved ? "#1a9850" : "#3a8ee6"; }
+      return {
+        value: d.score,
+        date: d.date,
+        achieved: d.achieved,
+        doneCount: d.done_count,
+        itemStyle: { color: color }
+      };
+    });
+    var option = {
+      animation: false,
+      grid: big
+        ? { left: 48, right: 18, top: 16, bottom: 56 }
+        : { left: 32, right: 4, top: 6, bottom: 20 },
+      xAxis: {
+        type: "category",
+        data: dates,
+        axisTick: { show: false },
+        axisLabel: {
+          fontSize: 10,
+          formatter: function (v) { return v.slice(5); }
+        }
+      },
+      yAxis: {
+        type: "value",
+        min: 0,
+        minInterval: 1,
+        axisLabel: { fontSize: 10 }
+      },
+      series: [{
+        type: "bar",
+        name: "分值",
+        data: data,
+        barMaxWidth: big ? 22 : 6,
+        silent: !big
+      }]
+    };
+    if (!big) {
+      option.tooltip = { show: false };
+      return option;
+    }
+    option.tooltip = {
+      trigger: "axis",
+      axisPointer: { type: "shadow" },
+      formatter: function (params) {
+        var p = params && params[0];
+        if (!p) { return ""; }
+        var d = p.data || {};
+        return "<b>" + p.name + "</b><br/>分值：" +
+          ckFmtScore(p.value) + "<br/>" + ckHistoryStatus(d);
+      }
+    };
+    var n = days.length;
+    var shown = Math.min(n, 90);
+    var startPct = n > shown ? (1 - shown / n) * 100 : 0;
+    option.dataZoom = [
+      { type: "inside", start: startPct, end: 100 },
+      { type: "slider", start: startPct, end: 100, height: 16, bottom: 6 }
+    ];
+    return option;
+  }
+
+  function renderCkHistory(el, days) {
+    ckHistoryDays = days || [];
+    var host = el.querySelector("#ck-history-chart");
+    if (!host) { return; }
+    if (!ckHistoryDays.length) {
+      disposeCkHistory();
+      host.innerHTML = "<p class='ck-history-empty muted'>暂无打卡记录</p>";
+      return;
+    }
+    if (ckHistoryChart && ckHistoryChart.getDom() !== host) {
+      disposeCkHistory();
+    }
+    if (!ckHistoryChart) {
+      host.innerHTML = "";
+      ckHistoryChart = echarts.init(host);
+      ckHistoryResize = function () {
+        if (ckHistoryChart) { ckHistoryChart.resize(); }
+      };
+      window.addEventListener("resize", ckHistoryResize);
+    }
+    ckHistoryChart.setOption(ckHistoryOption(ckHistoryDays, false), true);
+    // The card can settle after the first paint; resize to its final width.
+    ckHistoryChart.resize();
+  }
+
+  function openCkHistoryZoom() {
+    if (!ckHistoryDays.length) { return; }
+    if (document.querySelector(".chart-zoom-mask")) { return; }
+    var mask = document.createElement("div");
+    mask.className = "chart-zoom-mask";
+    var panel = document.createElement("div");
+    panel.className = "chart-zoom";
+    var title = document.createElement("h3");
+    title.textContent = "历史打卡分值";
+    var readout = document.createElement("div");
+    readout.className = "ck-zoom-readout muted";
+    readout.textContent = "悬停查看日期与分值，单击固定显示";
+    var box = document.createElement("div");
+    box.className = "chart-box";
+    panel.appendChild(title);
+    panel.appendChild(readout);
+    panel.appendChild(box);
+    mask.appendChild(panel);
+    document.body.appendChild(mask);
+
+    var chart = echarts.init(box);
+    chart.setOption(ckHistoryOption(ckHistoryDays, true), true);
+    chart.resize();
+    chart.on("click", function (params) {
+      var d = params && params.data;
+      if (!d) { return; }
+      readout.textContent = d.date + " · 分值 " + ckFmtScore(params.value) +
+        " · " + ckHistoryStatus(d);
+      readout.className = "ck-zoom-readout";
+    });
+
+    var onResize = function () { chart.resize(); };
+    window.addEventListener("resize", onResize);
+    function close() {
+      window.removeEventListener("resize", onResize);
+      document.removeEventListener("keydown", onKey);
+      chart.dispose();
+      if (mask.parentNode) { mask.parentNode.removeChild(mask); }
+    }
+    function onKey(ev) { if (ev.key === "Escape") { close(); } }
+    mask.addEventListener("click", function (ev) {
+      if (ev.target === mask) { close(); }
+    });
+    document.addEventListener("keydown", onKey);
   }
 
   function ckSetBusy(body, busy) {
@@ -511,7 +693,8 @@
             "aria-label='关闭'>×</button></div>" +
         "<div class='ck-detail-sum'>" +
           (status.achieved ? "必做全部完成" : "必做项未全部完成") +
-          " · 共完成 " + status.done.length + " 项</div>";
+          " · 共完成 " + status.done.length + " 项 · 分值 " +
+          ckFmtScore(status.score) + "</div>";
       ["must", "bonus", "weekly"].forEach(function (g) {
         html += "<div class='group-title'>" + groupNames[g] + "</div>";
         (status.groups[g] || []).forEach(function (it) {

@@ -26,10 +26,12 @@ python -m pytest tests -q
 每行一条 UTF-8 JSON 事件，必含 `schema`、`id`、`ts`、`type`、`tz`：
 
 - `reading`：`arm`（"L"/"R"）、`sys`、`dia`、可选 `hr`
-- `habit`：`items`（当天全部打卡项 id 快照，含未勾选）、`done`（其中已勾选的 id 子集）、`achieved`（写入时当天必做是否全部完成；旧事件缺省时按快照推导）
+- `habit`：`items`（当天全部打卡项 id 快照，含未勾选）、`done`（其中已勾选的 id 子集）、`achieved`（写入时当天必做是否全部完成；旧事件缺省时按快照推导）、`score`（写入时按分组权重算出的当日分值；旧事件缺省时按快照与当前权重推导）
 - `checkin_item`：旧版打卡项目录变更（`op` 为 `"add"`/`"remove"`、`item_id`），仅用于还原升级前的历史日
 - `body`：`weight` 和/或 `waist`
 - `retract`：`target`（要隐藏的事件 `id`），读取时跳过目标事件，日志本身不重写
+
+每日分值按分组权重累加，权重在项目根 `config.json` 的 `checkin_weights`（默认 必做 3 / 加分 2 / 每周 1，可自行调整）；分值写入 `habit.score` 并随数据仓库同步，未打卡日按 0 分补齐。打卡页日历下方的「历史打卡分值」柱状图由 `GET /api/checkin/history` 提供，达标日绿色、其他打卡日蓝色，双击可打开大图并用鼠标悬停/单击查看某天的日期与分值。
 
 打卡项目录保存在项目根目录 `config.json` 的 `checkin_items`（随代码仓库同步）：每项含永不复用的唯一 `id`、完整 `label`、`group`（`must`/`bonus`/`weekly`）和 `deleted` 标记。删除只置 `deleted` 并从当前清单隐藏；历史日按各自的 `habit.items` 快照原样展示，因此后续增删项不会改变过去某天的打卡详情。`habit` 事件随 `data/` 私密仓库同步，换设备后日历与历史详情可无损恢复。
 

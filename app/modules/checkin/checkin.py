@@ -28,6 +28,11 @@ CHECKIN_ITEMS = [
 ]
 
 GROUPS = ("must", "bonus", "weekly")
+
+# Per-item weight by group, overridable through ``checkin_weights`` in the
+# tracked project config. Must outweighs bonus, bonus outweighs weekly.
+DEFAULT_WEIGHTS = {"must": 3, "bonus": 2, "weekly": 1}
+
 MUST_IDS = [item["id"] for item in CHECKIN_ITEMS if item["group"] == "must"]
 DAILY_IDS = [item["id"] for item in CHECKIN_ITEMS if item["freq"] == "daily"]
 WEEKLY_IDS = [item["id"] for item in CHECKIN_ITEMS if item["freq"] == "weekly"]
@@ -177,6 +182,26 @@ def _day_achieved(entries, ev):
     return _achieved(entries, _done_on(entries, ev))
 
 
+def _weights_or_default(weights):
+    return weights if isinstance(weights, dict) else DEFAULT_WEIGHTS
+
+
+def _score(entries, done, weights=None):
+    """Weighted sum of the done items, using each item's group weight."""
+    w = _weights_or_default(weights)
+    by_id = {e["id"]: w.get(e["group"], 0) for e in entries}
+    return sum(by_id.get(item_id, 0) for item_id in done)
+
+
+def _day_score(entries, ev, weights=None):
+    """A recorded score wins; legacy events derive it from that day's items."""
+    if ev is not None:
+        recorded = ev.get("score")
+        if isinstance(recorded, (int, float)) and not isinstance(recorded, bool):
+            return recorded
+    return _score(entries, _done_on(entries, ev), weights)
+
+
 def day_entries(events, day, start_hour, registry):
     latest = _habit_days(events, start_hour)
     return _day_view(events, day, start_hour, registry, latest)[0]
@@ -211,7 +236,7 @@ def streak(events, today, start_hour, registry):
 
 
 def build_toggle_event(events, registry, day, item_id, done, start_hour=5,
-                       ts=None):
+                       ts=None, weights=None):
     """Compute the new habit event for a toggle (append-only).
 
     ``items`` snapshots the whole active catalog so the day renders exactly
@@ -229,10 +254,11 @@ def build_toggle_event(events, registry, day, item_id, done, start_hour=5,
         current.discard(item_id)
     from app.core.events import make_habit
     return make_habit(sorted(current), items=active_ids,
-                      achieved=_achieved(active, current), ts=ts)
+                      achieved=_achieved(active, current),
+                      score=_score(active, current, weights), ts=ts)
 
 
-def current_status(events, day, start_hour, registry):
+def current_status(events, day, start_hour, registry, weights=None):
     """The live checklist: deleted items are hidden, done is pruned to it."""
     active = [e for e in registry if not e.get("deleted")]
     ev = _habit_days(events, start_hour).get(day)
@@ -241,12 +267,13 @@ def current_status(events, day, start_hour, registry):
         "date": day.isoformat(),
         "done": sorted(done),
         "achieved": _day_achieved(active, ev),
+        "score": _day_score(active, ev, weights),
         "streak": streak(events, day, start_hour, registry),
         "groups": _grouped(active, done),
     }
 
 
-def day_status(events, day, start_hour, registry):
+def day_status(events, day, start_hour, registry, weights=None):
     """A specific day as it was: uses that day's item snapshot unfiltered."""
     latest = _habit_days(events, start_hour)
     entries, ev = _day_view(events, day, start_hour, registry, latest)
@@ -255,6 +282,7 @@ def day_status(events, day, start_hour, registry):
         "date": day.isoformat(),
         "done": sorted(done),
         "achieved": _day_achieved(entries, ev),
+        "score": _day_score(entries, ev, weights),
         "streak": streak(events, day, start_hour, registry),
         "groups": _grouped(entries, done),
     }
@@ -302,4 +330,35 @@ def calendar_days(events, year, month, start_hour, registry):
             "done_count": len(done),
             "achieved": _day_achieved(entries, _ev),
         })
+    return out
+
+
+def history_days(events, today, start_hour, registry, weights=None):
+    """Every bio-day from the first check-in through ``today``, zero-filled.
+
+    Missing days score 0 so the history chart is a continuous series. Future
+    habit events are ignored; with no history at all the result is empty.
+    """
+    latest = _habit_days(events, start_hour)
+    if not latest:
+        return []
+    start = min(latest)
+    if start > today:
+        return []
+    out = []
+    day = start
+    while day <= today:
+        ev = latest.get(day)
+        if ev is None:
+            out.append({"date": day.isoformat(), "score": 0,
+                        "done_count": 0, "achieved": False})
+        else:
+            entries, _ev = _day_view(events, day, start_hour, registry, latest)
+            out.append({
+                "date": day.isoformat(),
+                "score": _day_score(entries, _ev, weights),
+                "done_count": len(_done_on(entries, _ev)),
+                "achieved": _day_achieved(entries, _ev),
+            })
+        day += timedelta(days=1)
     return out
