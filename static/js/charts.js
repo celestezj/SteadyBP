@@ -146,6 +146,67 @@
     return { value: [p.x, p.y], date: p.date, missing: !!missing, fit: !!fit };
   }
 
+  // Extremes are marked on the real readings only, not on fit fillers, so the
+  // labels always name an actual measurement.
+  var EXTREME_KEYS = { sys: true, dia: true, hr: true };
+
+  // Markers reuse the curve's own hue but a deeper shade, so they stand out
+  // against the line instead of blending into it.
+  function darken(hex, factor) {
+    if (typeof hex !== "string" || !/^#[0-9a-fA-F]{6}$/.test(hex)) {
+      return hex;
+    }
+    var n = parseInt(hex.slice(1), 16);
+    var r = Math.round(((n >> 16) & 255) * factor);
+    var g = Math.round(((n >> 8) & 255) * factor);
+    var b = Math.round((n & 255) * factor);
+    return "#" + ((1 << 24) + (r << 16) + (g << 8) + b)
+      .toString(16).slice(1);
+  }
+
+  function extremeSeries(def, yAxisIndex, color) {
+    if (!EXTREME_KEYS[def.key]) { return null; }
+    var pts = (def.points || []).filter(function (p) {
+      return typeof p.y === "number" && isFinite(p.y);
+    });
+    if (!pts.length) { return null; }
+    var max = pts[0];
+    var min = pts[0];
+    pts.forEach(function (p) {
+      if (p.y > max.y) { max = p; }
+      if (p.y < min.y) { min = p; }
+    });
+    var data = [{
+      value: [max.x, max.y], date: max.date,
+      label: { position: "top", formatter: String(fmtValue(max.y)) }
+    }];
+    if (min !== max) {
+      data.push({
+        value: [min.x, min.y], date: min.date,
+        label: { position: "bottom", formatter: String(fmtValue(min.y)) }
+      });
+    }
+    var markColor = darken(color, 0.62);
+    return {
+      name: def.name,
+      type: "scatter",
+      yAxisIndex: yAxisIndex,
+      symbol: "diamond",
+      symbolSize: 15,
+      itemStyle: {
+        color: markColor, borderColor: "#fff", borderWidth: 2.5,
+        shadowBlur: 5, shadowColor: "rgba(0,0,0,0.3)"
+      },
+      label: {
+        show: true, color: markColor, fontWeight: "bold", fontSize: 12,
+        backgroundColor: "rgba(255,255,255,0.9)", padding: [1, 3],
+        distance: 6
+      },
+      z: 10,
+      data: data
+    };
+  }
+
   function lineSeries(def, yAxisIndex, showFit, colors) {
     var color = (colors && colors[def.key]) || COLORS[def.key] || "#666";
     var out = [];
@@ -207,6 +268,9 @@
         });
       }
     }
+
+    var marks = extremeSeries(def, yAxisIndex, color);
+    if (marks) { out.push(marks); }
 
     if (showFit) {
       if (def.__fitAll && def.__all) {
