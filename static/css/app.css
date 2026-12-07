@@ -1,7 +1,9 @@
 * { box-sizing: border-box; }
 html, body {
   max-width: 100%;
-  overflow-x: hidden;
+  /* clip, not hidden: hidden would make the body a scroll container and
+     break the sticky top bar. */
+  overflow-x: clip;
 }
 body {
   margin: 0;
@@ -88,12 +90,27 @@ button.ghost { background: #fff; color: #3a8ee6; border: 1px solid #3a8ee6; bord
 }
 .views.wide { max-width: none; }
 .analysis-layout { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 16px; align-items: start; }
-.analysis-filters { position: sticky; top: 76px; }
-.analysis-main { min-width: 0; }
+.analysis-filters {
+  position: fixed; top: 76px; left: 22px; width: 280px;
+  z-index: 5;
+  max-height: calc(100vh - 92px);
+  display: flex; flex-direction: column;
+  overflow: hidden;
+}
+.analysis-filters-body {
+  flex: 1 1 auto; min-height: 0;
+  overflow-y: auto; overscroll-behavior: contain;
+  margin: 0 -20px; padding: 0 20px 4px;
+}
+.analysis-main { min-width: 0; grid-column: 2; }
 #analysis-chart > .chart-box { height: calc(100vh - 190px); min-height: 420px; }
 @media (max-width: 900px) {
   .analysis-layout { grid-template-columns: 1fr; }
-  .analysis-filters { position: static; }
+  .analysis-filters {
+    position: static; width: auto; max-height: none; overflow: visible;
+  }
+  .analysis-filters-body { overflow: visible; }
+  .analysis-main { grid-column: auto; }
   #analysis-chart > .chart-box { height: 420px; }
 }
 .group-title { font-size: 13px; color: #6b7c8c; margin: 14px 0 8px; }

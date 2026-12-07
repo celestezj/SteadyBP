@@ -1004,6 +1004,7 @@
     el.innerHTML =
       '<div class="analysis-layout">' +
       '<aside class="card analysis-filters"><h2>参数</h2>' +
+      '<div class="analysis-filters-body">' +
       '<div class="group-title">体征图</div><div class="chips" id="f-body">' +
       BODY_METRICS.map(function (m) {
         var on = analysisState.body.indexOf(m.id) >= 0;
@@ -1047,6 +1048,7 @@
           "'>设置颜色</button></div>";
       }).join("") +
       '</div></div>' +
+      '</div>' +
       '</aside>' +
       '<div class="analysis-main">' +
       '<div id="analysis-chart"></div>' +
