@@ -510,9 +510,13 @@
   function bindClick(chart, result, onPointClick) {
     if (!onPointClick) { return; }
     chart.on("click", function (params) {
-      var v = params && params.data && params.data.value;
+      var data = params && params.data;
+      var v = data && data.value;
       if (v && v.length === 2) {
-        var d = daysMap(result.days)[Math.round(v[0])];
+        // Flat mode jitters same-day points across a fractional x, so the
+        // datum's own date is authoritative; rounding x would land on the
+        // next calendar day for the later readings of a day.
+        var d = data.date || daysMap(result.days)[Math.floor(v[0])];
         if (d) { onPointClick(d); }
       }
     });
