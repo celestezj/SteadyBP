@@ -1138,7 +1138,9 @@
     el.querySelector("#analysis-copy").addEventListener("click", function () {
       var text = analysisCopyText();
       if (!text) {
-        toast("当前没有可拷贝的数据", true);
+        // Otherwise the previous copy would silently stay on the clipboard.
+        copyPlainText("").then(function () {}, function () {});
+        toast("图中暂无数据可拷贝，已清空剪贴板", true);
         return;
       }
       copyPlainText(text).then(function () {
@@ -1287,7 +1289,6 @@
     var copyBtn = el.querySelector("#analysis-copy");
     if (toolbar && copyBtn) {
       toolbar.hidden = !(mode === "flat" || mode === "body");
-      copyBtn.disabled = !analysisCopyText();
     }
     BPCharts.render(el.querySelector("#analysis-chart"), analysisState.result, {
       fit: analysisState.fit,
