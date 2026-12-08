@@ -98,6 +98,50 @@
     });
   }
 
+  // Native confirm() can be suppressed by the browser, so destructive actions
+  // ask through an in-app dialog that always shows. Cancel is the safe default.
+  function showConfirm(message, onConfirm) {
+    var mask = document.createElement("div");
+    mask.className = "modal-mask";
+    var dialog = document.createElement("div");
+    dialog.className = "confirm-dialog";
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("aria-modal", "true");
+    dialog.innerHTML =
+      "<h3>确认删除</h3><p></p><div class='confirm-actions'>" +
+      "<button type='button' class='ghost' data-confirm='cancel'>取消</button>" +
+      "<button type='button' class='danger' data-confirm='ok'>删除</button>" +
+      "</div>";
+    dialog.querySelector("p").textContent = message;
+    mask.appendChild(dialog);
+    document.body.appendChild(mask);
+    var prevHtmlOverflow = document.documentElement.style.overflow;
+    var prevBodyOverflow = document.body.style.overflow;
+    document.documentElement.style.overflow = "hidden";
+    document.body.style.overflow = "hidden";
+
+    function close() {
+      document.removeEventListener("keydown", onKey);
+      if (mask.parentNode) { mask.parentNode.removeChild(mask); }
+      document.documentElement.style.overflow = prevHtmlOverflow;
+      document.body.style.overflow = prevBodyOverflow;
+    }
+    function onKey(ev) { if (ev.key === "Escape") { close(); } }
+    mask.addEventListener("click", function (ev) {
+      if (ev.target === mask) { close(); return; }
+      var btn = ev.target.closest ? ev.target.closest("[data-confirm]") : null;
+      if (!btn) { return; }
+      if (btn.dataset.confirm === "ok") {
+        close();
+        onConfirm();
+      } else {
+        close();
+      }
+    });
+    document.addEventListener("keydown", onKey);
+    dialog.querySelector("[data-confirm='cancel']").focus();
+  }
+
   // Clipboard API needs a secure context and permission; fall back to the
   // legacy textarea trick so copying still works when it is unavailable.
   function copyPlainText(text) {
@@ -261,12 +305,20 @@
     el.querySelector("#recent").addEventListener("click", function (ev) {
       var btn = ev.target.closest ? ev.target.closest(".del-btn") : null;
       if (!btn) { return; }
-      if (!window.confirm("确定删除这条记录？")) { return; }
-      apiDelete("/api/log/" + encodeURIComponent(btn.dataset.id)).then(function (res) {
-        if (!res.ok) { toast(res.data.error || "删除失败", true); return; }
-        toast("已删除");
-        loadRecent(el);
-      });
+      var label = btn.parentNode && btn.parentNode.querySelector("span");
+      var detail = label ? label.textContent : "";
+      showConfirm("确定删除这条记录？" + (detail ? "\n" + detail : ""),
+        function () {
+          apiDelete("/api/log/" + encodeURIComponent(btn.dataset.id))
+            .then(function (res) {
+              if (!res.ok) {
+                toast(res.data.error || "删除失败", true);
+                return;
+              }
+              toast("已删除");
+              loadRecent(el);
+            });
+        });
     });
 
     loadRecent(el);
