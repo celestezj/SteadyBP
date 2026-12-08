@@ -103,6 +103,8 @@ button.ghost { background: #fff; color: #3a8ee6; border: 1px solid #3a8ee6; bord
   margin: 0 -20px; padding: 0 20px 4px;
 }
 .analysis-main { min-width: 0; grid-column: 2; }
+.analysis-toolbar { display: flex; justify-content: flex-end; margin-bottom: 6px; }
+.analysis-toolbar[hidden] { display: none; }
 #analysis-chart > .chart-box { height: calc(100vh - 190px); min-height: 420px; }
 @media (max-width: 900px) {
   .analysis-layout { grid-template-columns: 1fr; }

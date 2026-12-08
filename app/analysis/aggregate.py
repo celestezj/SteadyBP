@@ -212,6 +212,7 @@ def build_flat(sessions_map, days, day0, periods, sources, config):
     sys_points = []
     dia_points = []
     hr_points = []
+    records = []
     for d in days:
         sess = _period_sessions(sessions_map, d, periods)
         hit = []
@@ -227,13 +228,28 @@ def build_flat(sessions_map, days, day0, periods, sources, config):
         base_x = (d - day0).days
         for i, r in enumerate(hit):
             x = round(base_x + (i + 0.5) / float(n), 4)
-            if want_arms and r["arm"] in arms:
+            include_arms = want_arms and r["arm"] in arms
+            include_hr = (want_hr and r.get("hr") is not None
+                          and (not arms or r["arm"] in arms))
+            if include_arms:
                 if r.get("sys") is not None:
                     sys_points.append({"x": x, "y": r["sys"], "date": d.isoformat()})
                 if r.get("dia") is not None:
                     dia_points.append({"x": x, "y": r["dia"], "date": d.isoformat()})
-            if want_hr and r.get("hr") is not None and (not arms or r["arm"] in arms):
+            if include_hr:
                 hr_points.append({"x": x, "y": r["hr"], "date": d.isoformat()})
+            # One entry per plotted reading, in the same order as the points,
+            # so the frontend can copy exactly what the chart shows.
+            if include_arms or include_hr:
+                record = {"time": r["dt"].strftime("%Y-%m-%d %H:%M")}
+                if include_arms:
+                    if r.get("sys") is not None:
+                        record["sys"] = r["sys"]
+                    if r.get("dia") is not None:
+                        record["dia"] = r["dia"]
+                if include_hr:
+                    record["hr"] = r["hr"]
+                records.append(record)
     series = []
     if want_arms:
         series.append({"key": "sys", "name": "高压", "unit": "mmHg",
@@ -252,6 +268,7 @@ def build_flat(sessions_map, days, day0, periods, sources, config):
         "yAxes": _y_axes(want_arms, want_hr),
         "reference_lines": ref,
         "days": _days_payload(days, day0),
+        "records": records,
     }
 
 

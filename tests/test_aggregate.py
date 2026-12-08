@@ -105,6 +105,37 @@ def test_flat_equal_division():
         assert abs(a - b) < 1e-6
 
 
+def test_flat_records_match_the_filters():
+    events = [
+        rd("L", 130, 80, "2026-03-05T07:00:00", hr=70),
+        rd("R", 150, 90, "2026-03-05T07:10:00", hr=75),
+        rd("L", 140, 95, "2026-03-05T19:00:00", hr=80),
+    ]
+    # Early + left arm only: one record, measurement only, no HR.
+    res = aggregate.analyze(
+        events, {"periods": ["early"], "sources": ["L"],
+                 "aggregations": []}, cfg())
+    assert res["mode"] == "flat"
+    assert res["records"] == [
+        {"time": "2026-03-05 07:00", "sys": 130, "dia": 80}]
+
+    # Adding HR puts the reading's HR on the same record.
+    res = aggregate.analyze(
+        events, {"periods": ["early"], "sources": ["L", "HR"],
+                 "aggregations": []}, cfg())
+    assert res["records"] == [
+        {"time": "2026-03-05 07:00", "sys": 130, "dia": 80, "hr": 70}]
+
+    # HR alone plots every arm's reading and copies HR only.
+    res = aggregate.analyze(
+        events, {"periods": ["early"], "sources": ["HR"],
+                 "aggregations": []}, cfg())
+    assert res["records"] == [
+        {"time": "2026-03-05 07:00", "hr": 70},
+        {"time": "2026-03-05 07:10", "hr": 75},
+    ]
+
+
 def test_cross_cartesian_and_hr_subplot():
     events = [
         rd("L", 130, 80, "2026-03-05T07:00:00", hr=70),

@@ -98,6 +98,32 @@
     });
   }
 
+  // Clipboard API needs a secure context and permission; fall back to the
+  // legacy textarea trick so copying still works when it is unavailable.
+  function copyPlainText(text) {
+    function fallback() {
+      var ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = false;
+      try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+      if (ta.parentNode) { ta.parentNode.removeChild(ta); }
+      return ok;
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(text).catch(function () {
+        if (!fallback()) { throw new Error("copy failed"); }
+      });
+    }
+    return new Promise(function (resolve, reject) {
+      if (fallback()) { resolve(); } else { reject(new Error("copy failed")); }
+    });
+  }
+
   var viewsRoot = document.getElementById("views");
   var navRoot = document.getElementById("nav");
   var viewEls = {};
@@ -1080,6 +1106,9 @@
       '</div>' +
       '</aside>' +
       '<div class="analysis-main">' +
+      '<div class="analysis-toolbar" id="analysis-toolbar" hidden>' +
+        '<button type="button" class="ghost" id="analysis-copy">' +
+          '拷贝图中数据</button></div>' +
       '<div id="analysis-chart"></div>' +
       '<div id="analysis-drill"></div>' +
       '</div></div>';
@@ -1104,6 +1133,18 @@
     el.querySelectorAll(".color-btn").forEach(function (btn) {
       btn.addEventListener("click", function () {
         openColorPicker(el, btn.dataset.metric);
+      });
+    });
+    el.querySelector("#analysis-copy").addEventListener("click", function () {
+      var text = analysisCopyText();
+      if (!text) {
+        toast("当前没有可拷贝的数据", true);
+        return;
+      }
+      copyPlainText(text).then(function () {
+        toast("已拷贝图中数据");
+      }, function () {
+        toast("拷贝失败，请检查浏览器权限", true);
       });
     });
 
@@ -1213,6 +1254,8 @@
     if (analysisState.cross &&
         (!analysisState.periods.length || !analysisState.sources.length || !analysisState.aggregations.length)) {
       analysisState.result = null;
+      var toolbar = el.querySelector("#analysis-toolbar");
+      if (toolbar) { toolbar.hidden = true; }
       el.querySelector("#analysis-chart").innerHTML = crossHint();
       return;
     }
@@ -1237,6 +1280,15 @@
         (!analysisState.periods.length || !analysisState.sources.length || !analysisState.aggregations.length)) {
       return;
     }
+    // Only flat and body views list the raw plotted entries; aggregate and
+    // cross views show derived daily values, so copying is not offered.
+    var mode = analysisState.result.mode;
+    var toolbar = el.querySelector("#analysis-toolbar");
+    var copyBtn = el.querySelector("#analysis-copy");
+    if (toolbar && copyBtn) {
+      toolbar.hidden = !(mode === "flat" || mode === "body");
+      copyBtn.disabled = !analysisCopyText();
+    }
     BPCharts.render(el.querySelector("#analysis-chart"), analysisState.result, {
       fit: analysisState.fit,
       degree: analysisState.degree,
@@ -1244,6 +1296,59 @@
       colors: analysisState.colors,
       onPointClick: function (date) { showDrill(date); }
     });
+  }
+
+  // "{时间}:{高压}/{低压}:{心率}" style header with one line per record.
+  function flatCopyText(result) {
+    var records = result.records || [];
+    var anyArms = records.some(function (r) {
+      return r.sys != null && r.dia != null;
+    });
+    var anyHr = records.some(function (r) { return r.hr != null; });
+    if (!anyArms && !anyHr) { return ""; }
+    var fmt;
+    if (anyArms && anyHr) {
+      fmt = "{时间}:{高压}/{低压}:{心率}";
+    } else if (anyArms) {
+      fmt = "{时间}:{高压}/{低压}";
+    } else {
+      fmt = "{时间}:{心率}";
+    }
+    var lines = ["格式：" + fmt];
+    records.forEach(function (r) {
+      var parts = [];
+      if (anyArms && r.sys != null && r.dia != null) {
+        parts.push(r.sys + "/" + r.dia);
+      }
+      if (anyHr && r.hr != null) { parts.push(String(r.hr)); }
+      if (!parts.length) { return; }
+      lines.push(r.time + ":" + parts.join(":"));
+    });
+    return lines.length > 1 ? lines.join("\n") : "";
+  }
+
+  // Body charts get one block per selected metric, each with its own header.
+  function bodyCopyText(result) {
+    var blocks = [];
+    (result.subplots || []).forEach(function (sub) {
+      var s = sub.series && sub.series[0];
+      if (!s || !s.points || !s.points.length) { return; }
+      var lines = ["格式：{日期}:{" + s.name + "}" +
+                   (s.unit ? "(" + s.unit + ")" : "")];
+      s.points.forEach(function (p) {
+        lines.push(p.date + ":" + p.y);
+      });
+      blocks.push(lines.join("\n"));
+    });
+    return blocks.join("\n\n");
+  }
+
+  function analysisCopyText() {
+    var result = analysisState.result;
+    if (!result) { return ""; }
+    if (result.mode === "flat") { return flatCopyText(result); }
+    if (result.mode === "body") { return bodyCopyText(result); }
+    return "";
   }
 
   function showDrill(date) {
