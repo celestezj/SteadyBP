@@ -100,7 +100,8 @@
 
   // Native confirm() can be suppressed by the browser, so destructive actions
   // ask through an in-app dialog that always shows. Cancel is the safe default.
-  function showConfirm(message, onConfirm) {
+  function showConfirm(message, onConfirm, options) {
+    options = options || {};
     var mask = document.createElement("div");
     mask.className = "modal-mask";
     var dialog = document.createElement("div");
@@ -108,11 +109,14 @@
     dialog.setAttribute("role", "dialog");
     dialog.setAttribute("aria-modal", "true");
     dialog.innerHTML =
-      "<h3>确认删除</h3><p></p><div class='confirm-actions'>" +
+      "<h3></h3><p></p><div class='confirm-actions'>" +
       "<button type='button' class='ghost' data-confirm='cancel'>取消</button>" +
-      "<button type='button' class='danger' data-confirm='ok'>删除</button>" +
+      "<button type='button' class='danger' data-confirm='ok'></button>" +
       "</div>";
+    dialog.querySelector("h3").textContent = options.title || "确认删除";
     dialog.querySelector("p").textContent = message;
+    dialog.querySelector("[data-confirm='ok']").textContent =
+      options.confirmText || "删除";
     mask.appendChild(dialog);
     document.body.appendChild(mask);
     var prevHtmlOverflow = document.documentElement.style.overflow;
@@ -863,19 +867,25 @@
 
     body.querySelectorAll(".ck-remove").forEach(function (btn) {
       btn.addEventListener("click", function () {
-        ckSetBusy(body, true);
-        apiDelete("/api/checkin/items/" + encodeURIComponent(btn.dataset.item))
-          .then(function (r) {
-            if (!r.ok) {
-              ckSetBusy(body, false);
-              toast(r.data.error || "移除失败", true);
-              return;
-            }
-            loadCheckin(el);
-          }, function () {
-            ckSetBusy(body, false);
-            toast("网络错误，移除失败", true);
-          });
+        var labelEl = btn.parentNode && btn.parentNode.querySelector(".ck-label");
+        var label = labelEl ? labelEl.textContent.trim() : "";
+        showConfirm("确定移除这个打卡项？" + (label ? "\n" + label : ""),
+          function () {
+            ckSetBusy(body, true);
+            apiDelete("/api/checkin/items/" + encodeURIComponent(btn.dataset.item))
+              .then(function (r) {
+                if (!r.ok) {
+                  ckSetBusy(body, false);
+                  toast(r.data.error || "移除失败", true);
+                  return;
+                }
+                loadCheckin(el);
+              }, function () {
+                ckSetBusy(body, false);
+                toast("网络错误，移除失败", true);
+              });
+          },
+          { title: "确认移除", confirmText: "移除" });
       });
     });
 
