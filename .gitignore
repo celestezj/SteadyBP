@@ -1,6 +1,3 @@
-# 密钥与凭据 —— 绝不提交到公开仓库（凭据应存放在仓库之外）
-openspec/
-
 # data/ 是独立的 git 仓库（origin 指向私有 SteadyBP-data），
 # 父仓库完全忽略它：代码仓库永不含健康数据，同步只操作 data/ 内部。
 data/
