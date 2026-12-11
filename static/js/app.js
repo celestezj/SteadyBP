@@ -16,7 +16,7 @@
     { id: "mean", label: "均值" },
     { id: "min", label: "最小值" },
     { id: "max", label: "最大值" },
-    { id: "none", label: "平铺" }
+    { id: "none", label: "平铺", title: "原始测量数据，无缺失拟合填充数据" }
   ];
   var BODY_METRICS = [
     { id: "weight", label: "体重记录表" },
@@ -1094,7 +1094,8 @@
   function radioChips(defs, selectedOne, cls) {
     return defs.map(function (d) {
       var on = d.id === selectedOne;
-      return "<label class='chip'><input type='radio' name='" + cls + "' class='" + cls +
+      var title = d.title ? " title='" + d.title + "'" : "";
+      return "<label class='chip'" + title + "><input type='radio' name='" + cls + "' class='" + cls +
         "' value='" + d.id + "' " + (on ? "checked" : "") + "> " + d.label + "</label>";
     }).join("");
   }
