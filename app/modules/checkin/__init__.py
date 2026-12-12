@@ -55,7 +55,7 @@ def _catalog_entries():
         return items
     if user_id == DEFAULT_USER:
         return ck_registry.load(_registry_path())
-    return ck_registry.default_catalog_entries()
+    return ck_registry.default_registry()
 
 
 def _append_catalog(entries):
