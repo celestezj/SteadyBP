@@ -43,7 +43,21 @@ def migrate_event(ev, current=events.CURRENT_SCHEMA):
     return ev
 
 
-def read_log(path, current=events.CURRENT_SCHEMA):
+def is_meta(ev):
+    """Roster/catalog metadata: shared, read unfiltered to derive state."""
+    return ev.get("type") in events.META_EVENT_TYPES
+
+
+def read_log(path, current=events.CURRENT_SCHEMA, user=None):
+    """Read events, optionally scoped to ``user``'s data.
+
+    With ``user=None`` every non-retracted event is returned (all users and
+    metadata), preserving the unscoped behaviour. With a ``user_id`` only that
+    user's data events are returned: other users' data is dropped, roster and
+    catalog snapshots are dropped (they are read through :func:`read_meta`),
+    and legacy ``checkin_item`` events follow the same attribution rule so the
+    built-in user's pre-snapshot history still reconstructs.
+    """
     raw = read_raw(path)
     max_schema = 0
     for ev in raw:
@@ -53,7 +67,9 @@ def read_log(path, current=events.CURRENT_SCHEMA):
     readonly = max_schema > current
 
     # Deletions are tombstones, not rewrites: a retract event hides its target
-    # for every reader, and the tombstones themselves never surface.
+    # for every reader, and the tombstones themselves never surface. The
+    # retracted set is computed from *all* raw events so a tombstone applies
+    # globally, regardless of which user is currently active.
     retracted = set()
     for ev in raw:
         if ev.get("type") == "retract" and isinstance(ev.get("target"), str):
@@ -63,11 +79,23 @@ def read_log(path, current=events.CURRENT_SCHEMA):
     for ev in raw:
         if ev.get("type") == "retract" or ev.get("id") in retracted:
             continue
+        if user is not None:
+            etype = ev.get("type")
+            if is_meta(ev):
+                if etype != "checkin_item" or events.event_user(ev) != user:
+                    continue
+            elif events.event_user(ev) != user:
+                continue
         if ev.get("schema", 1) < current:
             result.append(migrate_event(ev, current))
         else:
             result.append(ev)
     return ReadResult(result, readonly, max_schema)
+
+
+def read_meta(path, current=events.CURRENT_SCHEMA):
+    """All roster/catalog metadata events, never filtered by current user."""
+    return [ev for ev in read_log(path, current).events if is_meta(ev)]
 
 
 def append_event(path, ev):

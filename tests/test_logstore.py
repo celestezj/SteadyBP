@@ -50,11 +50,12 @@ def test_write_uses_current_schema():
 
 def test_high_schema_readonly(tmpdir):
     path = str(tmpdir.join("log.jsonl"))
-    _write_lines(path, [{"schema": 2, "id": "x", "ts": "2026-01-01T00:00:00",
-                         "type": "reading", "arm": "L", "sys": 120, "dia": 80}])
+    _write_lines(path, [{"schema": events.CURRENT_SCHEMA + 1, "id": "x",
+                         "ts": "2026-01-01T00:00:00", "type": "reading",
+                         "arm": "L", "sys": 120, "dia": 80}])
     result = logstore.read_log(path)
     assert result.readonly is True
-    assert result.max_schema == 2
+    assert result.max_schema == events.CURRENT_SCHEMA + 1
 
 
 def test_low_schema_migrated(tmpdir):
@@ -162,3 +163,81 @@ def test_retract_requires_target(tmpdir):
     ev = {"schema": 1, "id": "t1", "ts": "2026-01-01T00:00:00", "type": "retract"}
     with pytest.raises(ValueError):
         events.validate_event(ev)
+
+
+def test_user_scoped_read_hides_other_users_data(tmpdir):
+    path = str(tmpdir.join("log.jsonl"))
+    a = events.make_reading("L", 120, 80)
+    a["user"] = "alice"
+    a["id"] = "a1"
+    b = events.make_reading("R", 130, 90)
+    b["user"] = "bob"
+    b["id"] = "b1"
+    legacy = events.make_reading("L", 110, 70)
+    legacy["id"] = "m1"
+    _write_lines(path, [a, b, legacy])
+
+    assert [e["id"] for e in logstore.read_log(path, user="alice").events] == ["a1"]
+    assert [e["id"] for e in logstore.read_log(path, user="bob").events] == ["b1"]
+    # Events without a user belong to the built-in user "me".
+    assert [e["id"] for e in logstore.read_log(path, user="me").events] == ["m1"]
+    # Unscoped reads still see everything.
+    assert len(logstore.read_log(path).events) == 3
+
+
+def test_metadata_events_are_unfiltered(tmpdir):
+    path = str(tmpdir.join("log.jsonl"))
+    me_cat = events.make_catalog("me", [
+        {"id": "x", "label": "甲", "group": "must", "deleted": False}])
+    bob_cat = events.make_catalog("bob", [
+        {"id": "y", "label": "乙", "group": "bonus", "deleted": False}])
+    bob_user = events.make_user("bob", "爸爸")
+    habit = events.make_habit([], items=["x"])
+    habit["user"] = "me"
+    _write_lines(path, [me_cat, bob_cat, bob_user, habit])
+
+    # Data reads never expose roster/catalog snapshots...
+    assert [e["type"] for e in logstore.read_log(path, user="me").events] == ["habit"]
+    assert logstore.read_log(path, user="bob").events == []
+    # ...but the metadata channel sees every user's roster/catalog.
+    meta = logstore.read_meta(path)
+    assert {e["type"] for e in meta} == {"catalog", "user"}
+    assert {e.get("user_id") for e in meta if e["type"] == "catalog"} == {"me", "bob"}
+
+
+def test_retract_applies_to_every_user_view(tmpdir):
+    path = str(tmpdir.join("log.jsonl"))
+    a = events.make_reading("L", 120, 80)
+    a["user"] = "alice"
+    a["id"] = "a1"
+    tomb = events.make_retract("a1")
+    _write_lines(path, [a, tomb])
+
+    # The tombstone hides the target even though it was written without an
+    # owner, i.e. as the built-in user.
+    assert logstore.read_log(path, user="alice").events == []
+    assert logstore.read_log(path, user="me").events == []
+
+
+def test_user_and_catalog_event_validation():
+    with pytest.raises(ValueError):
+        events.make_user("", "爸爸")
+    with pytest.raises(ValueError):
+        events.make_user("u1", "   ")
+    with pytest.raises(ValueError):
+        events.make_user("u1", "名" * (events.USER_NAME_MAX + 1))
+    with pytest.raises(ValueError):
+        events.make_user("u1")
+    events.validate_event(events.make_user("u1", "爸爸"))
+    events.validate_event(events.make_user("u1", deleted=True))
+
+    with pytest.raises(ValueError):
+        events.make_catalog("", [])
+    with pytest.raises(ValueError):
+        events.make_catalog("u1", [{"id": "", "label": "x", "group": "must"}])
+    cat = events.make_catalog("u1", [
+        {"id": "a", "label": "甲", "group": "must", "deleted": False},
+        {"id": "a", "label": "重复", "group": "bonus"}])
+    # Duplicate ids collapse to the first entry.
+    assert [it["id"] for it in cat["items"]] == ["a"]
+    assert cat["items"][0]["deleted"] is False

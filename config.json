@@ -166,6 +166,12 @@
       "label": "重油重盐菜品 = 0",
       "group": "must",
       "deleted": false
+    },
+    {
+      "id": "custom-a2c838a36125",
+      "label": "反省与自我批评",
+      "group": "weekly",
+      "deleted": true
     }
   ]
 }

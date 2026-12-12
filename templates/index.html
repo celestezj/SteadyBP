@@ -10,6 +10,14 @@
   <header class="topbar">
     <h1>SteadyBP <span class="sub">血压记录与打卡</span></h1>
     <nav id="nav" class="nav"></nav>
+    <div class="user-switch" id="user-switch">
+      <button type="button" class="user-btn" id="user-btn"
+              aria-haspopup="true" aria-expanded="false" title="切换用户">
+        <span id="user-name">我</span>
+        <span class="user-caret" aria-hidden="true"></span>
+      </button>
+      <div class="user-popover" id="user-popover" hidden></div>
+    </div>
   </header>
   <main id="views" class="views"></main>
   <footer class="site-footer">

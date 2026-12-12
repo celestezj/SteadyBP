@@ -5,7 +5,7 @@ import tempfile
 import threading
 
 from app.core import logstore
-from app.core.events import make_reading
+from app.core.events import make_catalog, make_reading, make_user
 from app.modules.sync import sync as sync_logic
 
 REMOTE = "bp-log.jsonl"
@@ -166,6 +166,37 @@ def test_two_devices_union(tmpdir):
     assert result["status"] == "ok", result
     assert _local_ids(a) == {"A1", "A2", "B1"}
     assert _remote_ids(bare) == {"A1", "A2", "B1"}
+
+
+def test_user_and_catalog_events_union_and_keep_attribution(tmpdir):
+    bare = _bare(tmpdir)
+    created = make_user("bob", "爸爸", ts="2026-03-01T09:00:00")
+    created["id"] = "U1"
+    renamed = make_user("bob", "老爸", ts="2026-03-02T09:00:00")
+    renamed["id"] = "U2"
+    catalog = make_catalog("bob", [
+        {"id": "a", "label": "甲", "group": "must", "deleted": False}],
+        ts="2026-03-01T09:00:00")
+    catalog["id"] = "C1"
+    alice = _make_event("R-alice", "2026-03-01T07:00:00")
+    alice["user"] = "alice"
+    bob = _make_event("R-bob", "2026-03-02T07:00:00", arm="R")
+    bob["user"] = "bob"
+
+    a = _data_repo(tmpdir, "a", [alice, created], bare)
+    b = _data_repo(tmpdir, "b", [bob, catalog, renamed], bare)
+
+    assert _sync(a)["status"] == "ok"
+    assert _sync(b)["status"] == "ok"
+    assert _sync(a)["status"] == "ok"
+
+    # Same user_id keeps both versions; distinct ids are unioned, not merged.
+    assert _local_ids(a) == {"U1", "U2", "C1", "R-alice", "R-bob"}
+    assert _remote_ids(bare) == {"U1", "U2", "C1", "R-alice", "R-bob"}
+    # The per-event owner survives the round trip.
+    assert _local_event(a, "R-alice")["user"] == "alice"
+    assert _local_event(a, "R-bob")["user"] == "bob"
+    assert _remote_event(bare, "R-bob")["user"] == "bob"
 
 
 def test_conflict_pauses_then_resolves_remote(tmpdir):

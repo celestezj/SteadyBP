@@ -3,7 +3,8 @@ from datetime import datetime
 from flask import Blueprint, current_app, jsonify, request
 
 from app.analysis.timeperiod import bio_day
-from app.core.events import NOTE_MAX_LENGTH, make_note
+from app.core import identity
+from app.core.events import DEFAULT_USER, NOTE_MAX_LENGTH, make_catalog, make_note
 from app.modules.checkin import checkin
 from app.modules.checkin import registry as ck_registry
 
@@ -33,22 +34,38 @@ def _parse_day(value):
 
 
 def _registry_path():
-    # The item registry lives in the code-tracked project config so every
-    # device renders history with the same ids, labels and groups.
+    # Weights and streak awards stay in the shared project config. The item
+    # catalog itself now lives in the data log as per-user ``catalog`` events;
+    # this path survives only as the one-time source for the built-in user's
+    # initial catalog (and is otherwise deprecated).
     return current_app.config["PROJECT_CONFIG_PATH"]
 
 
-def _registry():
-    return ck_registry.load(_registry_path())
+def _catalog_entries():
+    """The current user's full catalog (deleted items included as tombstones).
+
+    Priority: the user's latest ``catalog`` event; for the built-in user with
+    no such event yet, the legacy project config; otherwise the built-in
+    default catalog. Editing persists a catalog event, migrating lazily.
+    """
+    store = _store()
+    user_id = store.current_user()
+    items = identity.catalog_items(store.meta_events(), user_id)
+    if items is not None:
+        return items
+    if user_id == DEFAULT_USER:
+        return ck_registry.load(_registry_path())
+    return ck_registry.default_catalog_entries()
 
 
-def _save_registry(entries):
-    ck_registry.save(_registry_path(), entries)
+def _append_catalog(entries):
+    store = _store()
+    store.append(make_catalog(store.current_user(), entries))
 
 
 @bp.route("/api/checkin/items", methods=["GET"])
 def get_items():
-    return jsonify({"items": checkin.items(_registry())})
+    return jsonify({"items": checkin.items(_catalog_entries())})
 
 
 @bp.route("/api/checkin", methods=["GET"])
@@ -60,7 +77,7 @@ def get_status():
     except ValueError:
         return jsonify({"error": "日期格式应为 YYYY-MM-DD"}), 400
     events = _store().read().events
-    registry = _registry()
+    registry = _catalog_entries()
     weights = ck_registry.load_weights(_registry_path())
     bonus_cfg = ck_registry.load_streak_bonus(_registry_path())
     # A date argument asks for that day exactly as it was; no argument asks
@@ -97,7 +114,7 @@ def toggle():
     now = datetime.now()
     day = bio_day(now, start)
     ts = now.strftime("%Y-%m-%dT%H:%M:%S")
-    registry = _registry()
+    registry = _catalog_entries()
     weights = ck_registry.load_weights(_registry_path())
     bonus_cfg = ck_registry.load_streak_bonus(_registry_path())
     try:
@@ -155,11 +172,11 @@ def add_item():
     if len(label) > 40:
         return jsonify({"error": "项目名称最多 40 个字符"}), 400
 
-    entries = _registry()
+    entries = _catalog_entries()
     item = {"id": ck_registry.new_item_id(entries), "label": label,
             "group": group, "deleted": False}
     entries.append(item)
-    _save_registry(entries)
+    _append_catalog(entries)
     return jsonify({"item": item, "items": checkin.items(entries)}), 201
 
 
@@ -169,11 +186,11 @@ def remove_item(item_id):
     state = store.read()
     if state.readonly:
         return jsonify({"error": "只读模式，暂不可写"}), 409
-    entries = _registry()
+    entries = _catalog_entries()
     for entry in entries:
         if entry["id"] == item_id and not entry["deleted"]:
             entry["deleted"] = True
-            _save_registry(entries)
+            _append_catalog(entries)
             return jsonify({
                 "item": entry,
                 "items": checkin.items(entries),
@@ -188,7 +205,7 @@ def history():
     today = bio_day(datetime.now(), start)
     weights = ck_registry.load_weights(_registry_path())
     bonus_cfg = ck_registry.load_streak_bonus(_registry_path())
-    days = checkin.history_days(events, today, start, _registry(), weights,
+    days = checkin.history_days(events, today, start, _catalog_entries(), weights,
                                 bonus_cfg)
     return jsonify({
         "start": days[0]["date"] if days else None,
@@ -215,5 +232,5 @@ def calendar():
     return jsonify({
         "month": first.strftime("%Y-%m"),
         "days": checkin.calendar_days(
-            events, first.year, first.month, start, _registry()),
+            events, first.year, first.month, start, _catalog_entries()),
     })

@@ -70,18 +70,39 @@
     return { value: n };
   }
 
+  var CURRENT_USER_KEY = "steadybp.currentUser";
+
+  function loadStoredUser() {
+    try { return window.localStorage.getItem(CURRENT_USER_KEY); }
+    catch (e) { return null; }
+  }
+  function saveStoredUser(id) {
+    try { window.localStorage.setItem(CURRENT_USER_KEY, id); }
+    catch (e) { /* storage unavailable: current user falls back to "me" */ }
+  }
+
+  // The active user is a frontend choice (per tab, not server state); every API
+  // call carries it so the server can scope reads and stamp writes.
+  var currentUser = loadStoredUser() || "me";
+  var users = [];
+
+  function withUser(url) {
+    var sep = url.indexOf("?") === -1 ? "?" : "&";
+    return url + sep + "user=" + encodeURIComponent(currentUser);
+  }
+
   function apiGet(url) {
-    return fetch(url).then(function (r) { return r.json().then(function (j) { return { ok: r.ok, data: j }; }); });
+    return fetch(withUser(url)).then(function (r) { return r.json().then(function (j) { return { ok: r.ok, data: j }; }); });
   }
   function apiPost(url, body) {
-    return fetch(url, {
+    return fetch(withUser(url), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body || {})
     }).then(function (r) { return r.json().then(function (j) { return { ok: r.ok, data: j }; }); });
   }
   function apiDelete(url) {
-    return fetch(url, { method: "DELETE" })
+    return fetch(withUser(url), { method: "DELETE" })
       .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, data: j }; }); });
   }
   function toast(msg, isErr) {
@@ -1791,17 +1812,244 @@
     if (drill) { drill.innerHTML = ""; }
   });
 
-  // ---------------- init ----------------
-  apiGet("/api/modules").then(function (res) {
-    var modules = res.data.modules || [];
-    if (!modules.length) {
-      viewsRoot.innerHTML = "<div class='card muted'>未发现任何模块。</div>";
-      return;
+  // ---------------- user switch ----------------
+  function currentUserName() {
+    for (var i = 0; i < users.length; i++) {
+      if (users[i].id === currentUser) { return users[i].name; }
     }
-    buildNav(modules);
-    var saved = loadActiveView();
-    var initial = modules.some(function (m) { return m.id === saved; }) ? saved : modules[0].id;
-    showModule(initial);
-    renderModule(initial, viewEls[initial]);
+    return "我";
+  }
+
+  function renderUserButton() {
+    var nameEl = document.getElementById("user-name");
+    if (nameEl) { nameEl.textContent = currentUserName(); }
+  }
+
+  function loadUsers() {
+    return apiGet("/api/users").then(function (res) {
+      if (!res.ok || !res.data) { return null; }
+      users = res.data.users || [];
+      currentUser = res.data.current || "me";
+      saveStoredUser(currentUser);
+      renderUserButton();
+      return users;
+    }).catch(function () { return null; });
+  }
+
+  function closeUserPopover() {
+    var pop = document.getElementById("user-popover");
+    var btn = document.getElementById("user-btn");
+    if (!pop || pop.hidden) { return; }
+    pop.hidden = true;
+    if (btn) { btn.setAttribute("aria-expanded", "false"); }
+  }
+
+  function startRename(row, user) {
+    row.innerHTML = "";
+    var input = document.createElement("input");
+    input.type = "text";
+    input.maxLength = 20;
+    input.value = user.name;
+    row.appendChild(input);
+    input.focus();
+    input.select();
+    var settled = false;
+
+    function restore() {
+      if (settled) { return; }
+      settled = true;
+      buildUserPopover();
+    }
+    function submit() {
+      if (settled) { return; }
+      var name = input.value.trim();
+      if (!name) { toast("用户名不能为空", true); input.focus(); return; }
+      settled = true;
+      apiPost("/api/users/" + encodeURIComponent(user.id) + "/rename", { name: name })
+        .then(function (res) {
+          if (!res.ok) {
+            settled = false;
+            toast((res.data && res.data.error) || "改名失败", true);
+            input.focus();
+            return;
+          }
+          loadUsers().then(function () { buildUserPopover(); });
+          toast("已改名为「" + name + "」");
+        }).catch(function () {
+          settled = false;
+          toast("无法连接本地服务", true);
+        });
+    }
+    input.addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter") { ev.preventDefault(); submit(); }
+      else if (ev.key === "Escape") { ev.preventDefault(); restore(); }
+    });
+    input.addEventListener("blur", function () { setTimeout(restore, 120); });
+  }
+
+  function askDeleteUser(user) {
+    showConfirm("删除用户「" + user.name +
+      "」？该用户的历史数据会保留并随数据仓库同步，但会从花名册隐藏。", function () {
+      apiDelete("/api/users/" + encodeURIComponent(user.id)).then(function (res) {
+        if (!res.ok) {
+          toast((res.data && res.data.error) || "删除失败", true);
+          return;
+        }
+        var wasCurrent = user.id === currentUser;
+        if (wasCurrent) {
+          currentUser = "me";
+          saveStoredUser("me");
+          renderUserButton();
+          refreshCurrentView();
+        }
+        loadUsers().then(function () { buildUserPopover(); });
+        toast("已删除用户「" + user.name + "」");
+      }).catch(function () { toast("无法连接本地服务", true); });
+    }, { title: "删除用户", confirmText: "删除" });
+  }
+
+  function switchUser(id) {
+    closeUserPopover();
+    if (id === currentUser) { return; }
+    currentUser = id;
+    saveStoredUser(id);
+    renderUserButton();
+    refreshCurrentView();
+  }
+
+  function createUserFromInput(input) {
+    var name = input.value.trim();
+    if (!name) { toast("用户名不能为空", true); return; }
+    input.disabled = true;
+    apiPost("/api/users", { name: name }).then(function (res) {
+      input.disabled = false;
+      if (!res.ok) {
+        toast((res.data && res.data.error) || "新建用户失败", true);
+        input.focus();
+        return;
+      }
+      var user = res.data.user;
+      if (res.data.users) { users = res.data.users; }
+      currentUser = user.id;
+      saveStoredUser(user.id);
+      renderUserButton();
+      closeUserPopover();
+      refreshCurrentView();
+      toast("已新建并切换到「" + user.name + "」");
+    }).catch(function () {
+      input.disabled = false;
+      toast("无法连接本地服务", true);
+    });
+  }
+
+  function buildUserPopover() {
+    var pop = document.getElementById("user-popover");
+    if (!pop) { return; }
+    pop.innerHTML = "";
+    users.forEach(function (user) {
+      var row = document.createElement("div");
+      row.className = "user-row" + (user.id === currentUser ? " current" : "");
+      var pick = document.createElement("button");
+      pick.type = "button";
+      pick.className = "user-pick";
+      pick.textContent = user.name;
+      pick.addEventListener("click", function () { switchUser(user.id); });
+      row.appendChild(pick);
+
+      if (user.builtin) {
+        var tag = document.createElement("span");
+        tag.className = "tag";
+        tag.textContent = "默认";
+        row.appendChild(tag);
+      } else {
+        var rename = document.createElement("button");
+        rename.type = "button";
+        rename.className = "user-rename";
+        rename.textContent = "改名";
+        rename.addEventListener("click", function (ev) {
+          ev.stopPropagation();
+          startRename(row, user);
+        });
+        row.appendChild(rename);
+
+        var del = document.createElement("button");
+        del.type = "button";
+        del.className = "user-del";
+        del.textContent = "删除";
+        del.addEventListener("click", function (ev) {
+          ev.stopPropagation();
+          askDeleteUser(user);
+        });
+        row.appendChild(del);
+      }
+      pop.appendChild(row);
+    });
+
+    var newRow = document.createElement("div");
+    newRow.className = "user-new";
+    var input = document.createElement("input");
+    input.type = "text";
+    input.maxLength = 20;
+    input.placeholder = "输入名字，回车新建并切换";
+    input.addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        createUserFromInput(input);
+      }
+    });
+    newRow.appendChild(input);
+    pop.appendChild(newRow);
+    return input;
+  }
+
+  function openUserPopover() {
+    var pop = document.getElementById("user-popover");
+    var btn = document.getElementById("user-btn");
+    if (!pop) { return; }
+    var input = buildUserPopover();
+    pop.hidden = false;
+    if (btn) { btn.setAttribute("aria-expanded", "true"); }
+    if (input) { input.focus(); }
+  }
+
+  function refreshCurrentView() {
+    if (!activeId || !viewEls[activeId]) { return; }
+    // renderCheckin disposes its chart itself; re-rendering fetches the new
+    // user's data so no stale rows or series survive the switch.
+    renderModule(activeId, viewEls[activeId]);
+  }
+
+  var userBtn = document.getElementById("user-btn");
+  if (userBtn) {
+    userBtn.addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      var pop = document.getElementById("user-popover");
+      if (pop && pop.hidden) { openUserPopover(); } else { closeUserPopover(); }
+    });
+  }
+  document.addEventListener("click", function (ev) {
+    var wrap = document.getElementById("user-switch");
+    var pop = document.getElementById("user-popover");
+    if (!wrap || !pop || pop.hidden) { return; }
+    if (!wrap.contains(ev.target)) { closeUserPopover(); }
+  });
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key === "Escape") { closeUserPopover(); }
+  });
+
+  // ---------------- init ----------------
+  loadUsers().then(function () {
+    apiGet("/api/modules").then(function (res) {
+      var modules = res.data.modules || [];
+      if (!modules.length) {
+        viewsRoot.innerHTML = "<div class='card muted'>未发现任何模块。</div>";
+        return;
+      }
+      buildNav(modules);
+      var saved = loadActiveView();
+      var initial = modules.some(function (m) { return m.id === saved; }) ? saved : modules[0].id;
+      showModule(initial);
+      renderModule(initial, viewEls[initial]);
+    });
   });
 })();

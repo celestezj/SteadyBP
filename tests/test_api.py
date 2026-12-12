@@ -6,7 +6,7 @@ from datetime import datetime
 
 from app import create_app
 from app.core import logstore
-from app.core.events import make_habit, make_reading
+from app.core.events import CURRENT_SCHEMA, make_habit, make_reading
 
 
 def _post(client, path, payload):
@@ -109,9 +109,9 @@ def test_checkin_toggle_uses_server_time(tmpdir, monkeypatch):
 
 
 def test_checkin_item_crud(tmpdir):
+    log_path = str(tmpdir.join("bp-log.jsonl"))
     cfg_path = str(tmpdir.join("config.json"))
-    app = create_app(log_path=str(tmpdir.join("bp-log.jsonl")),
-                     sync_config_path=cfg_path)
+    app = create_app(log_path=log_path, sync_config_path=cfg_path)
     client = app.test_client()
 
     groups = client.get("/api/checkin/items").get_json()["items"]
@@ -125,11 +125,11 @@ def test_checkin_item_crud(tmpdir):
     assert item["label"] == "新项目" and item["deleted"] is False
     assert item_id.startswith("custom-")
     assert any(it["id"] == item_id for it in body["items"]["must"])
-    # The catalog lives in the tracked config, not in the event log.
+    # The catalog is a per-user snapshot event, not config, and not user data.
     assert client.get("/api/log").get_json()["events"] == []
-    with open(cfg_path, encoding="utf-8") as fh:
-        saved = json.load(fh)["checkin_items"]
-    assert any(e["id"] == item_id and e["deleted"] is False for e in saved)
+    catalogs = [e for e in logstore.read_meta(log_path) if e["type"] == "catalog"]
+    assert any(it["id"] == item_id and it["deleted"] is False
+               for it in catalogs[-1]["items"])
 
     resp = _post(client, "/api/checkin/toggle", {"item": item_id, "done": True})
     assert resp.status_code == 201
@@ -140,10 +140,9 @@ def test_checkin_item_crud(tmpdir):
     assert resp.status_code == 201
     assert resp.get_json()["item"]["deleted"] is True
     assert all(it["id"] != item_id for it in resp.get_json()["items"]["must"])
-    # The entry is kept (with its label) so history can still be rendered.
-    with open(cfg_path, encoding="utf-8") as fh:
-        saved = json.load(fh)["checkin_items"]
-    kept = next(e for e in saved if e["id"] == item_id)
+    # The tombstone (with its label) is kept so history still renders.
+    catalogs = [e for e in logstore.read_meta(log_path) if e["type"] == "catalog"]
+    kept = next(it for it in catalogs[-1]["items"] if it["id"] == item_id)
     assert kept["deleted"] is True and kept["label"] == "新项目"
 
     status = client.get("/api/checkin").get_json()["status"]
@@ -216,8 +215,8 @@ def test_checkin_item_validation(tmpdir):
 def test_checkin_writes_rejected_when_readonly(tmpdir):
     log_path = tmpdir.join("bp-log.jsonl")
     log_path.write(
-        '{"schema": 2, "id": "future", "ts": "2026-03-05T12:00:00", '
-        '"type": "habit", "done": []}\n')
+        '{"schema": %d, "id": "future", "ts": "2026-03-05T12:00:00", '
+        '"type": "habit", "done": []}\n' % (CURRENT_SCHEMA + 1))
     cfg_path = str(tmpdir.join("config.json"))
     app = create_app(log_path=str(log_path), sync_config_path=cfg_path)
     client = app.test_client()

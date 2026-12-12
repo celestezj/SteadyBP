@@ -1,24 +1,39 @@
 """Event construction and validation for the raw event log.
 
-Six event types are defined: ``reading`` (single blood-pressure measurement),
-``habit`` (a day's check-in snapshot: ``items`` catalog ids, the ``done``
-subset, the recorded ``achieved`` flag, the weighted ``score`` and the
-streak ``bonus``),
-``checkin_item`` (legacy
-add/remove of a check-in item, still read
-to reconstruct pre-snapshot days), ``body`` (weight / waist), ``note`` (a
-free-form daily note) and ``retract`` (tombstone naming the ``id`` of an
-event to hide). Only raw facts are stored;
-no derived values.
+Eight event types are defined: ``reading`` (single blood-pressure
+measurement), ``habit`` (a day's check-in snapshot: ``items`` catalog ids, the
+``done`` subset, the recorded ``achieved`` flag, the weighted ``score`` and
+the streak ``bonus``), ``checkin_item`` (legacy add/remove of a check-in item,
+still read to reconstruct pre-snapshot days), ``body`` (weight / waist),
+``note`` (a free-form daily note), ``retract`` (tombstone naming the ``id`` of
+an event to hide), ``user`` (roster create/rename/soft-delete) and ``catalog``
+(one user's full check-in catalog snapshot). Only raw facts are stored; no
+derived values.
+
+Every event may carry an optional ``user`` attribution (a ``user_id``). Events
+without it belong to the built-in default user ``me`` ("我"). Data events are
+isolated per user; ``user`` and ``catalog`` are global roster/catalog metadata.
 """
 
 import math
 import uuid
 from datetime import datetime
 
-CURRENT_SCHEMA = 1
+CURRENT_SCHEMA = 2
 
-EVENT_TYPES = ("reading", "habit", "checkin_item", "body", "note", "retract")
+DEFAULT_USER = "me"
+DEFAULT_USER_NAME = "我"
+USER_NAME_MAX = 20
+
+EVENT_TYPES = ("reading", "habit", "checkin_item", "body", "note", "retract",
+               "user", "catalog")
+
+# Events attributable to a user and therefore filtered per current user.
+DATA_EVENT_TYPES = ("reading", "habit", "body", "note")
+# Global metadata: roster and per-user catalogs (plus the legacy per-item
+# catalog change events). Never filtered by the current user when deriving
+# the roster or a user's catalog.
+META_EVENT_TYPES = ("user", "catalog", "checkin_item")
 
 CHECKIN_GROUPS = ("must", "bonus", "weekly")
 
@@ -73,6 +88,55 @@ def _base_event(etype, ts=None, event_id=None):
         "tz": _tz_offset(),
         "type": etype,
     }
+
+
+def event_user(ev):
+    """The event's owning user_id; an absent or blank ``user`` means ``me``."""
+    user = ev.get("user")
+    if isinstance(user, str) and user:
+        return user
+    return DEFAULT_USER
+
+
+def _user_name(name):
+    if not isinstance(name, str):
+        raise ValueError("user.name must be a string")
+    text = name.strip()
+    if not text:
+        raise ValueError("用户名不能为空")
+    if len(text) > USER_NAME_MAX:
+        raise ValueError("用户名最多 %d 个字符" % USER_NAME_MAX)
+    return text
+
+
+def _catalog_group(group):
+    if group not in CHECKIN_GROUPS:
+        raise ValueError("catalog item group must be must/bonus/weekly")
+    return group
+
+
+def _catalog_items(items):
+    """Normalize a catalog snapshot to id/label/group/deleted, ids unique."""
+    if not isinstance(items, list):
+        raise ValueError("catalog.items must be a list")
+    out = []
+    seen = set()
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValueError("catalog item must be an object")
+        item_id = item.get("id")
+        if not isinstance(item_id, str) or not item_id:
+            raise ValueError("catalog item id must be a non-empty string")
+        if item_id in seen:
+            continue
+        seen.add(item_id)
+        out.append({
+            "id": item_id,
+            "label": _checkin_label(item.get("label")),
+            "group": _catalog_group(item.get("group")),
+            "deleted": bool(item.get("deleted", False)),
+        })
+    return out
 
 
 def _as_int(value, name):
@@ -224,6 +288,33 @@ def make_retract(target, ts=None, event_id=None):
     return ev
 
 
+def make_user(user_id, name=None, deleted=None, ts=None, event_id=None):
+    """A roster change: create/rename (with ``name``) or soft-delete."""
+    if not isinstance(user_id, str) or not user_id:
+        raise ValueError("user.user_id must be a non-empty string")
+    if name is None and deleted is None:
+        raise ValueError("user requires a name or deleted flag")
+    ev = _base_event("user", ts, event_id)
+    ev["user_id"] = user_id
+    if name is not None:
+        ev["name"] = _user_name(name)
+    if deleted is not None:
+        if not isinstance(deleted, bool):
+            raise ValueError("user.deleted must be a boolean")
+        ev["deleted"] = deleted
+    return ev
+
+
+def make_catalog(user_id, items, ts=None, event_id=None):
+    """A user's full check-in catalog snapshot (deleted items kept as tombstones)."""
+    if not isinstance(user_id, str) or not user_id:
+        raise ValueError("catalog.user_id must be a non-empty string")
+    ev = _base_event("catalog", ts, event_id)
+    ev["user_id"] = user_id
+    ev["items"] = _catalog_items(items)
+    return ev
+
+
 def validate_event(ev):
     """Validate a raw event dict. Raises ValueError when invalid.
 
@@ -243,6 +334,8 @@ def validate_event(ev):
         raise ValueError("ts must be a non-empty string")
     if not isinstance(ev["type"], str) or not ev["type"]:
         raise ValueError("type must be a non-empty string")
+    if "user" in ev and (not isinstance(ev["user"], str) or not ev["user"]):
+        raise ValueError("user must be a non-empty string")
 
     etype = ev["type"]
     if etype == "reading":
@@ -298,4 +391,17 @@ def validate_event(ev):
     elif etype == "retract":
         if not isinstance(ev.get("target"), str) or not ev["target"]:
             raise ValueError("retract.target must be a non-empty string")
+    elif etype == "user":
+        if not isinstance(ev.get("user_id"), str) or not ev["user_id"]:
+            raise ValueError("user.user_id must be a non-empty string")
+        if "name" in ev:
+            _user_name(ev.get("name"))
+        if "deleted" in ev and not isinstance(ev.get("deleted"), bool):
+            raise ValueError("user.deleted must be a boolean")
+        if "name" not in ev and "deleted" not in ev:
+            raise ValueError("user requires a name or deleted flag")
+    elif etype == "catalog":
+        if not isinstance(ev.get("user_id"), str) or not ev["user_id"]:
+            raise ValueError("catalog.user_id must be a non-empty string")
+        _catalog_items(ev.get("items"))
     # unknown types: base envelope validation is enough (forward compatible).

@@ -24,9 +24,15 @@ class ModuleRegistry(object):
                 app.register_blueprint(blueprint, url_prefix=manifest.get("url_prefix", ""))
 
     def frontend_manifests(self):
-        """Nav + chart renderer declarations consumed by the frontend shell."""
+        """Nav + chart renderer declarations consumed by the frontend shell.
+
+        Backend-only modules (``nav`` is None, e.g. the user roster) are
+        skipped: they have no tab and no chart of their own.
+        """
         out = []
         for manifest in self.modules:
+            if manifest.get("nav") is None:
+                continue
             out.append({
                 "id": manifest.get("id"),
                 "name": manifest.get("name"),
