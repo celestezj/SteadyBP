@@ -569,7 +569,7 @@
   // Double-clicking a subplot opens it in an 80% viewport overlay; clicking
   // the backdrop (the remaining area) closes it. The enlarged chart is a
   // separate ECharts instance, so the subplot grid underneath is untouched.
-  function openZoom(sub, result, showFit, colors) {
+  function openZoom(sub, result, showFit, colors, zoomStart, zoomEnd) {
     if (document.querySelector(".chart-zoom-mask")) { return; }
     var mask = document.createElement("div");
     mask.className = "chart-zoom-mask";
@@ -586,7 +586,11 @@
 
     var chart = echarts.init(box);
     chart.setOption(buildOption(sub.series, sub.yAxes, sub.days || result.days,
-                                showFit, colors), true);
+                                showFit, colors, true), true);
+    // Open on the same window the small subplot was showing.
+    if (typeof zoomStart === "number" && typeof zoomEnd === "number") {
+      chart.dispatchAction({ type: "dataZoom", start: zoomStart, end: zoomEnd });
+    }
 
     var onResize = function () { chart.resize(); };
     window.addEventListener("resize", onResize);
@@ -659,7 +663,8 @@
       bindClick(chart, result, onPointClick);
       wrap.addEventListener("dblclick", function (ev) {
         ev.preventDefault();
-        openZoom(sub, result, showFit, colors);
+        var dz = (chart.getOption().dataZoom || [])[0] || {};
+        openZoom(sub, result, showFit, colors, dz.start, dz.end);
       });
     });
   }
