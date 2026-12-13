@@ -7,7 +7,13 @@
 - **数据**：单一 append-only 纯文本事件日志 `data/bp-log.jsonl`，可 git diff / merge
 - **只存事实**：读数类的均值、聚类、时段标签、拟合等全部在分析时由原始读数现算，不写入日志、不缓存（打卡的分值与奖励是写入时固化的快照，见下文）
 
-![](./demo_analyze.png)
+![](./imgs/demo_record.png)
+
+![](./imgs/demo_checkin.png)
+
+![](./imgs/demo_analyze.png)
+
+![](./imgs/demo_analyze2.png)
 
 ## 启动（务必使用虚拟环境）
 
