@@ -9,19 +9,117 @@
 
 ![](./demo_analyze.png)
 
-## 启动
+## 启动（务必使用虚拟环境）
+
+> **不要用 Anaconda base / 系统全局 Python 直接 `pip install -r requirements.txt`。**
+> 本项目曾因旧版依赖限制把全局环境里的 Flask / Jinja2 / click 降级，导致
+> `ImportError: cannot import name 'soft_unicode' from 'markupsafe'`，并连带破坏同一环境中的
+> jupyterlab、sphinx、black、dask 等包（甚至需要用 `pip install` 逐个恢复版本）。
+> 虚拟环境把项目依赖隔离在 `.venv/` 里：装错、降级都只影响这个目录，删掉重建即可，绝不碰 Anaconda base。
+>
+> 本机验证环境：Python 3.12.7 + Flask 3.1.3。Flask 3 要求 Python ≥ 3.8。
+
+### 首次配置：创建并激活虚拟环境
+
+以下命令都在项目根目录（`E:\temp\SteadyBP`）执行。
+
+**1. 确认 Python 版本和位置**
+
+```bash
+python -V
+where python        # Windows（cmd / PowerShell / Git Bash）
+# which python      # macOS / Linux
+```
+
+在 Anaconda 机器上这里通常显示 `D:\anaconda\...`。可以用它来**创建**虚拟环境，但之后的安装和运行必须发生在虚拟环境内。
+
+**2. 创建虚拟环境**
+
+```bash
+cd E:\temp\SteadyBP
+python -m venv .venv
+```
+
+这会在项目下生成 `.venv/` 目录（已在 `.gitignore` 中忽略，不会提交）。如果 `python` 不可用，可用 Windows 启动器：`py -3 -m venv .venv`。
+
+**3. 激活虚拟环境**
+
+| 终端 | 命令 |
+| --- | --- |
+| cmd | `.venv\Scripts\activate.bat` |
+| PowerShell | `.venv\Scripts\Activate.ps1` |
+| Git Bash | `source .venv/Scripts/activate` |
+| macOS / Linux | `source .venv/bin/activate` |
+
+激活成功后，命令提示符前会出现 `(.venv)`。
+
+PowerShell 若报「无法加载文件 … 因为在此系统上禁止运行脚本」，执行一次即可：
+
+```powershell
+Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+```
+
+然后重新激活；也可以改用 cmd 或 Git Bash。
+
+**4. 确认激活真的生效（关键一步）**
+
+```bash
+where python                              # Windows：应指向 E:\temp\SteadyBP\.venv\Scripts\python.exe
+python -c "import sys; print(sys.prefix)" # 应打印 E:\temp\SteadyBP\.venv
+python -m pip -V                          # pip 也应来自 .venv
+```
+
+如果 `where python` 仍显示 `D:\anaconda\...`、提示符前没有 `(.venv)`，**立刻停下**：激活没生效，此时安装就是在污染 base 环境。
+
+**5. 安装依赖**
 
 ```bash
 python -m pip install -r requirements.txt
-python run.py
-# 浏览器打开 http://127.0.0.1:5000
 ```
 
-运行测试：
+始终用 `python -m pip`，让 pip 与当前解释器严格对应；不要用裸 `pip`（它可能指向另一个 Python）。
+
+**6. 启动与测试**
 
 ```bash
+python run.py
+# 浏览器打开 http://127.0.0.1:5000
+
 python -m pytest tests -q
 ```
+
+### 日常使用
+
+- 虚拟环境不会自动激活：**每开一个新终端都要重新执行第 3 步**。
+- 退出虚拟环境：`deactivate`。
+- 依赖有变化时，在激活状态下重新执行 `python -m pip install -r requirements.txt`。
+- VS Code / PyCharm 请把解释器选为 `E:\temp\SteadyBP\.venv\Scripts\python.exe`，不要用 Anaconda 的解释器运行本项目。
+- `.venv/` 不要提交、不要拷贝到别的机器；每台机器按上面的步骤各建一次。
+
+### 环境坏了怎么办
+
+虚拟环境可以随时删掉重建，不影响系统 Python：
+
+```bash
+deactivate                    # 先退出
+rmdir /s /q .venv             # Windows cmd；Git Bash / macOS / Linux 用 rm -rf .venv
+python -m venv .venv
+.venv\Scripts\activate        # 或 source .venv/Scripts/activate
+python -m pip install -r requirements.txt
+```
+
+### 备选：用 conda 建独立环境
+
+如果更习惯 conda，关键同样是**建独立环境**（`-n` 指定名字），而不是往 `base` 里装：
+
+```bash
+conda create -n steadybp python=3.12 -y
+conda activate steadybp
+python -m pip install -r requirements.txt
+python run.py
+```
+
+在 conda 环境里同样用 `python -m pip` 安装；同一个包不要 pip 和 conda 混装。
 
 ## 界面
 
