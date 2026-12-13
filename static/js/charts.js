@@ -647,11 +647,14 @@
     var showFit = !!opts.fit && degree >= 1;
     var showRef = opts.refLines !== false;
     if (result.mode === "body") {
-      // Missing days are filled from the fit (or linear interpolation at
-      // degree 0), so gaps stay hoverable with the 缺失拟合 marker.
-      return Promise.all((result.subplots || []).map(function (sub) {
-        return prepareAggregate(sub, degree);
-      })).then(function () {
+      // Body charts behave like the flat BP view: only the days that actually
+      // have a measurement are plotted. Missing days get no synthesised node.
+      var bodyReady = showFit
+        ? Promise.all((result.subplots || []).map(function (sub) {
+            return applyFits(sub.series, degree, sub.days || result.days);
+          }))
+        : Promise.resolve();
+      return bodyReady.then(function () {
         renderBody(container, result, showFit, opts.colors);
       });
     }

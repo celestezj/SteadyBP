@@ -352,8 +352,8 @@ def build_body(events, metrics, start_hour, config):
 
     Each selected metric gets its own subplot and its own day window, so a
     sparse waist series is not stretched across a long weight timeline. Missing
-    days are left out of ``points``; the frontend fills them from the fit (the
-    same 缺失拟合 behaviour as the BP aggregate view).
+    days are left out of ``points`` and never synthesised, matching the flat BP
+    view's raw, unfilled plot.
     """
     records = []
     for ev in events:
