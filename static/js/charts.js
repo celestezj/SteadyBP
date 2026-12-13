@@ -655,7 +655,7 @@
       grid.appendChild(wrap);
       var chart = makeChart(box);
       chart.setOption(buildOption(sub.series, sub.yAxes, sub.days || result.days,
-                                  showFit, colors), true);
+                                  showFit, colors, true), true);
       bindClick(chart, result, onPointClick);
       wrap.addEventListener("dblclick", function (ev) {
         ev.preventDefault();
