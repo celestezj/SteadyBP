@@ -425,7 +425,7 @@
     };
   }
 
-  function buildOption(seriesDefs, yAxes, days, showFit, colors) {
+  function buildOption(seriesDefs, yAxes, days, showFit, colors, zoomable) {
     var dmap = daysMap(days);
     var hasRight = !!(yAxes && yAxes.right);
     var yAxis = [{
@@ -481,23 +481,53 @@
     var maxX = (days && days.length) ? days[days.length - 1].x : 1;
     // A single recorded day has x==0; without a positive span nothing renders.
     if (!(maxX > 0)) { maxX = 1; }
-    return {
+    var xAxis = {
+      type: "value", min: 0, max: maxX,
+      axisLabel: {
+        fontSize: 10,
+        formatter: function (v) {
+          var d = dmap[Math.round(v)];
+          return d ? d.slice(5) : "";
+        }
+      }
+    };
+    if (zoomable) {
+      // Let ECharts pick tick spacing for the visible window; a fixed interval
+      // sized for the full span would leave a narrow window with no labels.
+      xAxis.minInterval = 1;
+    } else {
+      xAxis.interval = labelStep(maxX);
+    }
+    var option = {
       tooltip: { trigger: "axis", formatter: tooltipFormatter(dmap) },
       legend: { top: 0, data: legendNames, textStyle: { fontSize: 11 } },
-      grid: { left: 46, right: hasRight ? 52 : 18, top: 30, bottom: 26 },
-      xAxis: {
-        type: "value", min: 0, max: maxX, interval: labelStep(maxX),
-        axisLabel: {
-          fontSize: 10,
-          formatter: function (v) {
-            var d = dmap[Math.round(v)];
-            return d ? d.slice(5) : "";
-          }
-        }
-      },
+      grid: { left: 46, right: hasRight ? 52 : 18, top: 30,
+              bottom: zoomable ? 64 : 26 },
+      xAxis: xAxis,
       yAxis: yAxis,
       series: series
     };
+    if (zoomable) {
+      // A dual-handle slider along the bottom selects any contiguous window.
+      option.dataZoom = [{
+        type: "slider",
+        xAxisIndex: 0,
+        start: 0,
+        end: 100,
+        height: 18,
+        bottom: 6,
+        brushSelect: false,
+        borderColor: "#ccd2dc",
+        fillerColor: "rgba(46,134,222,0.14)",
+        handleStyle: { color: "#7aa7d6", borderColor: "#5a8fc0" },
+        textStyle: { color: "#667", fontSize: 10 },
+        labelFormatter: function (v) {
+          var d = dmap[Math.round(v)];
+          return d ? d.slice(5) : "";
+        }
+      }];
+    }
+    return option;
   }
 
   function makeChart(el) {
@@ -522,13 +552,15 @@
     });
   }
 
-  function renderSingle(container, result, showFit, onPointClick, colors) {
+  function renderSingle(container, result, showFit, onPointClick, colors,
+                        zoomable) {
     container.innerHTML = "";
     var box = document.createElement("div");
     box.className = "chart-box";
     container.appendChild(box);
     var chart = makeChart(box);
-    var option = buildOption(result.series, result.yAxes, result.days, showFit, colors);
+    var option = buildOption(result.series, result.yAxes, result.days, showFit,
+                             colors, zoomable);
     chart.setOption(option, true);
     bindClick(chart, result, onPointClick);
     return chart;
@@ -598,7 +630,7 @@
         wrap.appendChild(box);
         var chart = makeChart(box);
         chart.setOption(buildOption(sub.series, sub.yAxes, sub.days || result.days,
-                                    showFit, colors), true);
+                                    showFit, colors, true), true);
       }
     });
   }
@@ -678,13 +710,15 @@
     if (result.mode === "aggregate") {
       return prepareAggregate(result, degree).then(function () {
         attachMarks(result.series, result.reference_lines, showRef);
-        renderSingle(container, result, showFit, opts.onPointClick, opts.colors);
+        renderSingle(container, result, showFit, opts.onPointClick, opts.colors,
+                     false);
       });
     }
     attachMarks(result.series, result.reference_lines, showRef);
     var flatReady = showFit ? applyFits(result.series || [], degree, result.days) : Promise.resolve();
     return flatReady.then(function () {
-      renderSingle(container, result, showFit, opts.onPointClick, opts.colors);
+      renderSingle(container, result, showFit, opts.onPointClick, opts.colors,
+                   true);
     });
   }
 

@@ -121,7 +121,7 @@ button.ghost { background: #fff; color: #3a8ee6; border: 1px solid #3a8ee6; bord
 .chip.disabled { opacity: .4; }
 .chip.disabled input { pointer-events: none; }
 .body-charts { display: flex; flex-direction: column; gap: 14px; }
-.body-charts .chart-box { height: 300px; }
+.body-charts .chart-box { height: 320px; }
 .body-charts .body-empty { padding: 26px 10px; margin: 0; }
 .color-rows { display: flex; flex-direction: column; gap: 8px; }
 .color-row { display: flex; align-items: center; gap: 8px; font-size: 13px; }
