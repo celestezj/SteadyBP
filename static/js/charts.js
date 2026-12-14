@@ -619,6 +619,7 @@
       stack.appendChild(wrap);
       var title = document.createElement("h3");
       title.textContent = sub.title;
+      title.title = "当天测量多次取平均值";
       wrap.appendChild(title);
       var hasData = (sub.series || []).some(function (s) {
         return s.points && s.points.length;
