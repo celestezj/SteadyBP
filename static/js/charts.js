@@ -716,7 +716,7 @@
       return prepareAggregate(result, degree).then(function () {
         attachMarks(result.series, result.reference_lines, showRef);
         renderSingle(container, result, showFit, opts.onPointClick, opts.colors,
-                     false);
+                     true);
       });
     }
     attachMarks(result.series, result.reference_lines, showRef);
